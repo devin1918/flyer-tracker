@@ -491,7 +491,12 @@
       catch (e) { say('Der Speicher ist gesperrt (privates Surfen?). Touren gehen beim Schließen verloren.'); }
       const p = tours[0] && tours[0].pts[0] || area[0] || set.view; if (p) C.setRef(p[0]);
       if (set.view) map.setView([set.view[0], set.view[1]], set.view[2]);
-      if (!native && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+      if (!native && 'serviceWorker' in navigator) {
+        const had = !!navigator.serviceWorker.controller; let fresh = false;
+        const swap = () => { if (fresh && !live && !draw && !sug && document.activeElement.tagName !== 'INPUT') location.reload(); }; // neue Version laden, aber nie mitten in einer Tour
+        navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { fresh = true; swap(); setInterval(swap, 5000); } });
+        navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') r.update().catch(() => {}); })).catch(() => {});
+      }
     }
     regroup(); rebuild(); if (set.code && window.SYNC_URL && !D) connect(set.code);
     if (old && old.pts && old.pts.length) { // App wurde mitten in der Tour beendet
