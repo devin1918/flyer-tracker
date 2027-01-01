@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Flyer-Tracker</string>
+    <string name="title_activity_main">Flyer-Tracker</string>
+    <string name="package_name">de.flyertracker.app</string>
+    <string name="custom_url_scheme">de.flyertracker.app</string>
+    <string name="capacitor_background_geolocation_notification_channel_name">Tour-Aufzeichnung</string>
+    <string name="capacitor_background_geolocation_notification_icon">drawable/ic_tracking</string>
+</resources>

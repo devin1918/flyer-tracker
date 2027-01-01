@@ -1,0 +1,342 @@
+(function () {
+  'use strict';
+  const C = window.Core, D = window.Demo, $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+  const native = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  const iosTab = !native && !D && /iP(hone|ad|od)/.test(navigator.userAgent) && !navigator.standalone;
+  const COL = ['#d9391e', '#14833f', '#1f5fd6', '#7a27b8'], col = n => COL[Math.min(n, 3)];
+  const km = m => (m / 1000).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const min = ms => { const s = Math.round(ms / 60000); return s < 60 ? s + ' min' : Math.floor(s / 60) + ' h ' + String(s % 60).padStart(2, '0'); };
+  const clock = ms => { const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600); return (h ? h + ':' : '') + String(Math.floor(s / 60) % 60).padStart(h ? 2 : 1, '0') + ':' + String(s % 60).padStart(2, '0'); };
+  const day = t => new Date(t).toLocaleDateString('de-DE', { day: 'numeric', month: 'short', year: 'numeric' });
+  const hm = t => new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  const times = n => n ? n + '× verteilt' : 'offen';
+
+  // ---------- Speicher (IndexedDB auf dem Gerät) ----------
+  const store = {
+    mem: new Map(), db: null,
+    async open() {
+      if (D) return;
+      this.db = await new Promise((ok, no) => { const r = indexedDB.open('flyer-tracker', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    },
+    run(mode, f) { return new Promise((ok, no) => { const t = this.db.transaction('kv', mode), r = f(t.objectStore('kv')); t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error); }); },
+    async all() { if (!this.db) return []; const k = await this.run('readonly', s => s.getAllKeys()), v = await this.run('readonly', s => s.getAll()); return k.map((x, i) => [x, v[i]]); },
+    set(k, v) { return this.db ? this.run('readwrite', s => s.put(v, k)) : Promise.resolve(); },
+    del(k) { return this.db ? this.run('readwrite', s => s.delete(k)) : Promise.resolve(); }
+  };
+  const save = (k, v) => store.set(k, v).catch(e => { say('Speichern fehlgeschlagen: ' + (e && e.message || e), 9000); throw e; });
+
+  // ---------- Zustand ----------
+  let tours = [], plans = [], ways = [], streets = [];
+  let set = { kmh: 3.5, since: 0, tracks: true, view: null };
+  let index = new C.Index(), ids = null, liveIx = new C.Index();
+  let view = 'track', openTour = null, draw = null, filter = 'all', ending = false, armed = null, follow = true;
+  let live = null, flt = null, stopSrc = null, liveA = null, lastFix = null, gpsErr = '';
+
+  let hintT; function say(t, ms) { const h = $('hint'); clearTimeout(hintT); h.textContent = t; h.hidden = !t; if (ms) hintT = setTimeout(() => h.hidden = true, ms); }
+
+  // ---------- Karte ----------
+  const map = L.map('map', { preferCanvas: true, zoomControl: false, zoomSnap: D ? 0.1 : 1 }).setView([51.16, 10.45], 6);
+  map.attributionControl.setPrefix(false);
+  const rs = L.canvas({ padding: .3, tolerance: 8 });
+  const base = L.layerGroup().addTo(map), cov = L.layerGroup().addTo(map), top = L.layerGroup().addTo(map), me = L.layerGroup().addTo(map);
+  if (D) {
+    L.polygon(D.park, { color: '#cfe3bf', fillColor: '#d9ebcb', fillOpacity: 1, weight: 1, interactive: false }).addTo(base);
+    L.polyline(D.water, { color: '#a9d2e8', weight: 14, interactive: false }).addTo(base);
+    const mid = g => { const i = g.length > 4 ? 2 : 1, a = g[i], b = g[i + (i > 1 ? 1 : -1)]; return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; };
+    for (const h of D.houses) L.polygon(h, { stroke: false, fillColor: '#dad5c8', fillOpacity: 1, interactive: false }).addTo(base);
+    for (const w of D.ways) { L.polyline(w.g, { color: '#fff', weight: 15, interactive: false }).addTo(base); L.marker(mid(w.g), { opacity: 0, interactive: false, keyboard: false }).bindTooltip(w.name, { permanent: true, direction: 'center', className: 'name' }).addTo(base); }
+  } else {
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).on('tileerror', () => { if (!navigator.onLine) say('Kein Internet: Karte fehlt, GPS läuft weiter.', 5000); }).addTo(map);
+  }
+  map.on('dragstart', () => { follow = false; });
+  map.on('moveend', () => { if (!D) { const c = map.getCenter(); set.view = [c.lat, c.lng, map.getZoom()]; store.set('settings', set).catch(() => {}); } });
+  map.on('click', e => { if (draw) { draw.pts.push([e.latlng.lat, e.latlng.lng]); C.setRef(e.latlng.lat); paintTop(); render(); } });
+  const line = (pts, o, g) => L.polyline(pts.map(p => [p[0], p[1]]), Object.assign({ renderer: rs, interactive: false, lineCap: 'round' }, o)).addTo(g);
+
+  // gleichfarbige Nachbarstücke zusammen zeichnen
+  function drawPieces(pcs, g, weight, tap) {
+    let cur = null;
+    const flush = () => { if (!cur) return; const l = line(cur.pts, { color: cur.c, weight, opacity: cur.n ? .85 : .6, interactive: !!tap }, g); if (tap) l.on('click', e => { if (!draw) { L.DomEvent.stop(e); tap(); } }); };
+    for (const p of pcs) {
+      const c = col(p.n), e = cur && cur.pts[cur.pts.length - 1];
+      if (cur && cur.c === c && e[0] === p.p[0] && e[1] === p.p[1]) cur.pts.push(p.q); else { flush(); cur = { c, n: p.n, pts: [p.p, p.q] }; }
+    }
+    flush();
+  }
+  function trackPieces(t, a) { // gespeicherte Spur, nach Anzahl der Touren eingefärbt
+    for (const r of a.runs) {
+      const p = t.pts.slice(r.a, r.b + 1);
+      if (!r.give) { line(p, { color: '#6d727d', weight: 2.5, dashArray: '2 7' }, cov); continue; }
+      let cur = [], n0 = -1;
+      for (let i = 0; i < p.length; i += 8) {
+        const q = C.xy(p[i]); let n = 0; for (const id of index.at(q[0], q[1]).give) if (!ids || ids.has(id)) n++;
+        const part = p.slice(i, i + 9);
+        if (n === n0) cur.push(...part); else { if (cur.length) line(cur, { color: col(n0), weight: 3 }, cov); cur = part; n0 = n; }
+      }
+      if (cur.length) line(cur, { color: col(n0), weight: 3 }, cov);
+    }
+  }
+  const planIds = p => new Set([...tours.filter(t => t.start >= p.since).map(t => t.id), ...(live && live.start >= p.since ? ['live'] : [])]);
+  function recount() {
+    const from = set.since ? now() - set.since * 864e5 : 0;
+    ids = set.since ? new Set([...tours.filter(t => t.start >= from).map(t => t.id), 'live']) : null;
+    for (const s of streets) s.c = C.cover(s.pcs, [index, liveIx], ids);
+    for (const p of plans) { p.pcs = p.pcs || C.pieces(p.pts); p.c = C.cover(p.pcs, [index, liveIx], planIds(p), 24); }
+  }
+  function paint() {
+    cov.clearLayers();
+    if (openTour) { const t = tours.find(t => t.id === openTour); if (t) { const a = an(t); for (const r of a.runs) line(t.pts.slice(r.a, r.b + 1), r.give ? { color: COL[1], weight: 5 } : { color: '#6d727d', weight: 3, dashArray: '2 7' }, cov); return paintTop(); } }
+    if (view === 'plans' && plans.length) for (const p of plans) drawPieces(p.pcs, cov, 8);
+    else for (const s of streets) drawPieces(s.pcs, cov, 8, () => focusStreet(s));
+    if (set.tracks && view !== 'plans') for (const t of tours) if (!ids || ids.has(t.id)) trackPieces(t, an(t));
+    paintTop();
+  }
+  function paintTop() {
+    top.clearLayers();
+    if (live && liveA) for (const r of liveA.runs) line(live.pts.slice(r.a, r.b + 1), r.give ? { color: '#15171c', weight: 4 } : { color: '#15171c', weight: 3, dashArray: '1 7' }, top);
+    if (draw) { if (draw.pts.length > 1) line(draw.pts, { color: '#15171c', weight: 5 }, top); for (const p of draw.pts) L.circleMarker(p, { renderer: rs, radius: 6, color: '#15171c', weight: 2, fillColor: '#ffe14d', fillOpacity: 1, interactive: false }).addTo(top); }
+  }
+  function paintMe() {
+    me.clearLayers(); if (!lastFix) return;
+    L.circle(lastFix.p, { renderer: rs, radius: lastFix.acc, stroke: false, fillColor: '#1f5fd6', fillOpacity: .13, interactive: false }).addTo(me);
+    L.circleMarker(lastFix.p, { renderer: rs, radius: 9, color: '#fff', weight: 3, fillColor: '#15171c', fillOpacity: 1, interactive: false }).addTo(me);
+    if (follow && live) map.panTo(lastFix.p, { animate: !D });
+  }
+  const an = t => t._a || (t._a = C.analyse(t, set.kmh));
+  function rebuild() { index = new C.Index(); for (const t of tours) { if (t.pts.length) index.add(t.id, t.pts, an(t).runs); } recount(); paint(); }
+  function regroup() { streets = C.groupStreets(ways); }
+  const clean = t => { const o = Object.assign({}, t); delete o._a; delete o.pcs; delete o.c; return o; };
+  function fit(pts) { if (pts.length) map.fitBounds(L.latLngBounds(pts.map(p => [p[0], p[1]])), { padding: [40, 40], maxZoom: 18 }); }
+  function focusStreet(s) { view = 'streets'; openTour = null; follow = false; fit(s.pcs.flatMap(p => [p.p, p.q])); render(); say(s.name + ': ' + Math.round(s.c.share * 100) + ' % erledigt, ' + (s.c.times ? s.c.times + '× komplett' : 'noch nicht komplett'), 6000); }
+
+  // ---------- GPS-Quelle ----------
+  let simT = 0; const now = () => D && live && live.pts.length ? simT : Date.now();
+  async function source(onPos, onErr) {
+    if (D) {
+      const g = D.walk(D.live, Date.now()); simT = Date.now();
+      const iv = setInterval(() => { for (let i = 0; i < 3; i++) { const n = g.next(); if (n.done) { clearInterval(iv); say('Simulation am Ende. Tippe auf „Beenden“, um die Tour zu speichern.'); return; } simT = n.value.t; if (live.paused) continue; onPos(n.value); } }, 80);
+      return () => clearInterval(iv);
+    }
+    if (native) {
+      const BG = window.Capacitor.registerPlugin('BackgroundGeolocation');
+      const id = await BG.addWatcher({ backgroundTitle: 'Tour läuft', backgroundMessage: 'Dein Weg wird aufgezeichnet.', requestPermissions: true, stale: false, distanceFilter: 0 }, (l, e) => {
+        if (e) { onErr(e.code === 'NOT_AUTHORIZED' ? 'denied' : e.message); return; }
+        if (l) onPos({ lat: l.latitude, lng: l.longitude, t: l.time || Date.now(), acc: l.accuracy });
+      });
+      return () => BG.removeWatcher({ id });
+    }
+    if (!navigator.geolocation) { onErr('Dieses Gerät hat kein GPS.'); return () => {}; }
+    const id = navigator.geolocation.watchPosition(p => onPos({ lat: p.coords.latitude, lng: p.coords.longitude, t: p.timestamp, acc: p.coords.accuracy }), e => onErr(e.code === 1 ? 'denied' : e.code === 3 ? 'Warte auf GPS-Signal' : 'Kein GPS-Signal'), { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    return () => navigator.geolocation.clearWatch(id);
+  }
+  let lock = null;
+  async function wake() { if (live && !native && navigator.wakeLock && document.visibilityState === 'visible') try { lock = await navigator.wakeLock.request('screen'); } catch (e) { say('Der Bildschirm kann ausgehen. Stell in den Einstellungen die automatische Sperre aus.', 8000); } }
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', async () => {
+    if (!live) return;
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); saveLive(); return; }
+    const s = Math.round((Date.now() - hiddenAt) / 1000); await wake(); // im Browser steht das GPS, solange die Seite nicht sichtbar ist
+    if (!native && !D && live && !live.paused && hiddenAt && s > 20) say('Die App war ' + (s < 90 ? s + ' Sekunden' : Math.round(s / 60) + ' Minuten') + ' nicht sichtbar. Der Weg in dieser Zeit fehlt.', 12000);
+  });
+  // Hosentaschen-Modus: schwarz und gegen Berührungen gesperrt, entsperren durch 1,5 s Halten
+  let holdT; const pocket = $('pocket'), unhold = () => { clearTimeout(holdT); $('unlock').classList.remove('on'); };
+  $('unlock').addEventListener('pointerdown', () => { $('unlock').classList.add('on'); holdT = setTimeout(() => { unhold(); pocket.hidden = true; }, 1500); });
+  for (const e of ['pointerup', 'pointercancel', 'pointerleave']) $('unlock').addEventListener(e, unhold);
+  for (const e of ['touchmove', 'contextmenu']) pocket.addEventListener(e, x => x.preventDefault(), { passive: false });
+
+  // ---------- Aufzeichnung ----------
+  const saveLive = () => live ? save('live', clean(live)).catch(() => {}) : null;
+  function onPos(g) {
+    if (!live || live.paused) return;
+    gpsErr = ''; C.setRef(g.lat); lastFix = { p: [g.lat, g.lng], acc: g.acc };
+    const p = flt.add(g.lat, g.lng, g.t, g.acc);
+    if (p) { if (!live.pts.length) map.setView([p[0], p[1]], D ? map.getZoom() : 18); live.pts.push(p); lastFix.p = [p[0], p[1]]; if (live.mode !== 'auto') { const f = live.fixes[live.fixes.length - 1]; if (f && f.open) f[1] = p[2]; } }
+  }
+  function onErr(m) { gpsErr = m === 'denied' ? 'Standort ist nicht erlaubt. Erlaube ihn in den Einstellungen deines Handys für diese App.' : m; render(); }
+  async function begin(resume) {
+    openTour = null; view = 'track'; follow = true; ending = false; lastA = lastS = 0;
+    if (!resume) live = { id: 'live', start: Date.now(), paused: false, pausedMs: 0, mode: 'auto', fixes: [], pts: [] };
+    flt = new C.Filter(live.pts[live.pts.length - 1]); liveA = C.analyse(live, set.kmh); render(); await saveLive(); wake();
+    try { stopSrc = await source(onPos, onErr); } catch (e) { onErr('GPS konnte nicht starten: ' + (e.message || e)); }
+  }
+  let lastA = 0, lastS = 0;
+  setInterval(() => {
+    if (!live) return;
+    const t = Date.now();
+    if (t - lastA > (D ? 700 : 3000)) {
+      lastA = t; liveA = C.analyse(live, set.kmh); liveIx = new C.Index(); if (live.pts.length) liveIx.add('live', live.pts, liveA.runs);
+      recount(); if (!ending) { if (document.visibilityState === 'visible') paint(); }
+    }
+    if (t - lastS > 5000) { lastS = t; saveLive(); }
+    paintMe(); if (view === 'track' && !ending) tick();
+  }, 250);
+  const elapsed = () => live.paused ? live.pauseAt - live.start - live.pausedMs : now() - live.start - live.pausedMs;
+  function pause() {
+    if (live.paused) { live.pausedMs += now() - live.pauseAt; live.paused = false; flt.pause(); } else { live.pauseAt = now(); live.paused = true; }
+    saveLive(); render();
+  }
+  function mode(m) {
+    const t = live.pts.length ? live.pts[live.pts.length - 1][2] : now(), f = live.fixes[live.fixes.length - 1];
+    if (f && f.open) { f[1] = t; f.open = false; }
+    live.mode = m; if (m !== 'auto') { const n = [t, t, m === 'give' ? 1 : 0]; n.open = true; live.fixes.push(n); } render();
+  }
+  function here(give) { if (!lastFix) return 0; const q = C.xy(lastFix.p); let n = 0; for (const id of index.at(q[0], q[1]).give) if (!ids || ids.has(id)) n++; if (!give && liveIx.at(q[0], q[1]).give.size) n++; return n; }
+  function tick() {
+    if (!$('t-time')) return;
+    $('t-time').textContent = clock(elapsed()); $('t-km').textContent = km(liveA.m); $('t-give').textContent = min(liveA.giveMs);
+    const give = live.mode === 'auto' ? (liveA.runs.length ? liveA.runs[liveA.runs.length - 1].give : false) : live.mode === 'give', n = here(give);
+    $('state').className = 'state' + (give && !live.paused ? '' : ' walk');
+    $('st1').textContent = gpsErr || (live.paused ? 'Pausiert' : !live.pts.length ? (lastFix && lastFix.acc > 35 ? 'GPS noch zu ungenau (' + Math.round(lastFix.acc) + ' m)' : 'Warte auf GPS-Signal') : give ? 'Du verteilst' : 'Du läufst nur, zählt nicht');
+    $('pk1').textContent = $('st1').textContent; $('pk2').textContent = km(liveA.m) + ' km · ' + clock(elapsed());
+    $('st2').textContent = gpsErr || !live.pts.length ? '' : (n ? 'Hier schon ' + n + '× verteilt' : 'Hier noch nie verteilt') + ' · GPS ±' + Math.round(lastFix ? lastFix.acc : 0) + ' m';
+  }
+  function streetsOf(t) { // welche Straßen wurden in dieser Tour verteilt
+    const ix = new C.Index(); ix.add('x', t.pts, C.analyse(t, set.kmh).runs);
+    return streets.map(s => ({ name: s.name, sh: C.cover(s.pcs.map(p => Object.assign({}, p)), [ix]).share })).filter(s => s.sh > .25).sort((a, b) => b.sh - a.sh);
+  }
+  async function finish(name) {
+    const t = { id: 't' + Date.now(), name: name || 'Tour', start: live.start, end: live.start + elapsed() + live.pausedMs, dur: elapsed(), fixes: live.fixes.map(f => [f[0], f[1], f[2]]), pts: live.pts };
+    try { await save('tour:' + t.id, t); } catch (e) { return; } // Aufzeichnung bleibt erhalten, wenn das Speichern scheitert
+    tours.push(t); await endLive(); openTour = t.id; view = 'tours'; rebuild(); fit(t.pts); render(); say('Tour gespeichert', 3000);
+  }
+  async function endLive() { if (stopSrc) try { await stopSrc(); } catch (e) { /* schon beendet */ } stopSrc = null; if (lock) lock.release().catch(() => {}); lock = null; live = null; liveA = null; lastFix = null; ending = false; liveIx = new C.Index(); me.clearLayers(); await store.del('live').catch(() => {}); }
+
+  // ---------- Straßen von OpenStreetMap ----------
+  async function loadStreets() {
+    if (map.getZoom() < 14) { say('Zoom näher heran, damit nur dein Gebiet geladen wird.', 5000); return; }
+    const b = map.getBounds(), box = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map(x => x.toFixed(5)).join(',');
+    say('Straßen werden geladen …'); $('load').disabled = true;
+    try {
+      const q = '[out:json][timeout:25];way["highway"~"^(residential|living_street|unclassified|tertiary|secondary|primary|pedestrian)$"]["name"](' + box + ');out geom;';
+      let data = null, err = null;
+      for (const host of ['overpass-api.de', 'overpass.private.coffee']) { // zweiter Server, falls der erste überlastet ist
+        try {
+          const r = await fetch('https://' + host + '/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: q }), signal: AbortSignal.timeout(30000) });
+          if (!r.ok) throw new Error('Server überlastet, versuch es in einer Minute nochmal (' + r.status + ')');
+          data = await r.json(); break;
+        } catch (e) { err = e; }
+      }
+      if (!data) throw err;
+      const els = data.elements.filter(e => e.geometry), by = new Map(ways.map(w => [w.id, w]));
+      for (const e of els) by.set(e.id, { id: e.id, name: e.tags.name, g: e.geometry.map(p => [p.lat, p.lon]) });
+      if (els.length) C.setRef(els[0].geometry[0].lat);
+      ways = [...by.values()]; await save('ways', ways); regroup(); recount(); paint(); view = 'streets'; render(); say(els.length ? streets.length + ' Straßen in deiner Liste' : 'Hier wurden keine Straßen gefunden.', 4000);
+    } catch (e) { say('Straßen konnten nicht geladen werden: ' + (navigator.onLine ? e.message : 'kein Internet'), 7000); }
+    $('load').disabled = false;
+  }
+
+  // ---------- Sicherung ----------
+  async function exportAll() {
+    const txt = JSON.stringify({ app: 'flyer-tracker', v: 1, tours: tours.map(clean), plans: plans.map(clean), ways, set }), name = 'flyer-tracker-' + new Date().toLocaleDateString('sv') + '.json';
+    try {
+      if (native) await window.Capacitor.registerPlugin('Backup').share({ name, data: txt });
+      else if (/iP(hone|ad|od)/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [new File([txt], name, { type: 'application/json' })] })) await navigator.share({ files: [new File([txt], name, { type: 'application/json' })] });
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'application/json' })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }
+    } catch (e) { if (e.name !== 'AbortError' && !/cancel/i.test(e.message || '')) say('Sicherung fehlgeschlagen: ' + e.message, 6000); }
+  }
+  async function importAll(f) {
+    try {
+      const d = JSON.parse(await f.text()); if (d.app !== 'flyer-tracker' || !Array.isArray(d.tours)) throw new Error('Das ist keine Sicherung dieser App');
+      const mer = (a, b) => [...new Map([...a, ...(b || [])].map(x => [x.id, x])).values()];
+      tours = mer(tours, d.tours); plans = mer(plans, d.plans); ways = mer(ways, d.ways);
+      for (const t of d.tours) await save('tour:' + t.id, clean(t)); await save('plans', plans.map(clean)); await save('ways', ways);
+      const p = tours[0] && tours[0].pts[0] || ways[0] && ways[0].g[0]; if (p) C.setRef(p[0]);
+      regroup(); rebuild(); render(); say('Sicherung eingelesen', 3000);
+    } catch (e) { say('Einlesen fehlgeschlagen: ' + e.message, 6000); }
+  }
+
+  // ---------- Oberfläche ----------
+  const key = '<p class="key"><span><i style="background:#d9391e"></i>offen</span><span><i style="background:#14833f"></i>1×</span><span><i style="background:#1f5fd6"></i>2×</span><span><i style="background:#7a27b8"></i>3× und mehr</span><span>gepunktet: nur gelaufen</span></p>';
+  const btn = (a, t, c, x) => '<button type="button" class="' + (c || '') + '" data-a="' + a + '"' + (x !== undefined ? ' data-x="' + esc(x) + '"' : '') + '>' + t + '</button>';
+  const del = (a, x) => btn(a, armed === a + x ? 'Wirklich löschen?' : 'Löschen', 'danger', x);
+  const stats = l => '<dl class="stats">' + l.map(([a, b, i]) => '<div><dt>' + b + '</dt><dd' + (i ? ' id="' + i + '"' : '') + '>' + a + '</dd></div>').join('') + '</dl>';
+  const V = {
+    track() {
+      if (ending) { const st = streetsOf(live), a = liveA; return '<h2>Tour beenden</h2>' + stats([[km(a.m), 'Kilometer'], [min(elapsed()), 'Gesamtzeit'], [min(a.giveMs), 'davon verteilt']]) + (st.length ? '<p>Verteilt: ' + st.map(s => esc(s.name) + ' ' + Math.round(s.sh * 100) + ' %').join(', ') + '</p>' : '') + '<label for="nm">Name der Tour</label><input type="text" id="nm" maxlength="80" value="' + esc(st.length ? st.slice(0, 2).map(s => s.name).join(' und ') : 'Tour ' + day(live.start)) + '"><div class="row" style="margin-top:10px">' + btn('save', 'Speichern', 'go grow') + btn('back', 'Weiterlaufen') + btn('drop', armed === 'drop' ? 'Wirklich verwerfen?' : 'Verwerfen', 'danger') + '</div>'; }
+      if (live) return '<div id="state" class="state"><span id="st1"></span><span id="st2"></span></div>' + stats([['', 'Kilometer', 't-km'], ['', 'Zeit', 't-time'], ['', 'davon verteilt', 't-give']]) + '<div class="seg">' + [['auto', 'Automatisch'], ['give', 'Verteilen'], ['walk', 'Nur laufen']].map(([m, t]) => '<button type="button" data-a="mode" data-x="' + m + '" aria-pressed="' + (live.mode === m) + '">' + t + '</button>').join('') + '</div><div class="row">' + btn('pause', live.paused ? 'Weiter' : 'Pause', 'grow') + btn('pocket', 'Hosentasche') + btn('end', 'Beenden', 'go grow') + '</div>';
+      const open = streets.filter(s => s.c.share < .9).length;
+      return '<h2>' + (streets.length ? open + ' von ' + streets.length + ' Straßen noch offen' : 'Bereit für die nächste Tour') + '</h2>' + key + (D ? '<p class="mute">Vorschau mit erfundenem Ort und simuliertem GPS, etwa 35-mal schneller als echt.</p>' : streets.length ? '' : '<p>Zoom auf dein Gebiet und tippe auf „Straßen laden“, dann siehst du offene Straßen in Rot.</p>') + (iosTab ? '<p><b>Erst installieren:</b> Tippe in Safari auf Teilen und dann auf „Zum Home-Bildschirm“. Sonst kann Safari deine Touren nach ein paar Tagen löschen.</p>' : '') + btn('start', 'Tour starten', 'go big');
+    },
+    streets() {
+      if (!streets.length) return '<h2>Noch keine Straßen geladen</h2><p>Zoom auf der Karte auf dein Gebiet und tippe dort auf „Straßen laden“.</p>';
+      const l = streets.filter(s => filter === 'all' || s.c.share < .9).sort((a, b) => a.c.share - b.c.share || a.name.localeCompare(b.name, 'de')), tot = streets.reduce((s, x) => s + x.c.total, 0), dn = streets.reduce((s, x) => s + x.c.done, 0);
+      return '<h2>' + Math.round(dn / tot * 100) + ' % vom Gebiet erledigt</h2>' + key + '<div class="row"><select id="filter" class="grow" aria-label="Anzeige"><option value="all">Alle Straßen</option><option value="open"' + (filter === 'open' ? ' selected' : '') + '>Nur offene</option></select><select id="since" class="grow" aria-label="Zeitraum">' + [[0, 'Alle Touren'], [30, 'Letzte 30 Tage'], [90, 'Letzte 90 Tage'], [365, 'Letztes Jahr']].map(([d, t]) => '<option value="' + d + '"' + (set.since === d ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div><ul>' + l.map(s => { const last = Math.max(0, ...[...s.c.seen].map(id => id === 'live' ? now() : (tours.find(t => t.id === id) || {}).start || 0)); return '<li><button type="button" class="item" data-a="street" data-x="' + s.id + '"><b>' + esc(s.name) + '</b><span class="n" style="color:' + col(s.c.times) + '">' + (s.c.times ? times(s.c.times) : s.c.done ? 'angefangen' : 'offen') + '</span><span>' + (last ? 'Zuletzt ' + day(last) : 'Noch nie verteilt') + '</span><span class="n" style="font-weight:400;font-size:14px">' + Math.round(s.c.share * 100) + ' %</span><div class="bar"><i style="width:' + s.c.share * 100 + '%"></i></div></button></li>'; }).join('') + '</ul>';
+    },
+    plans() {
+      if (draw) { let m = 0; draw.pts.forEach((p, i) => { if (i) m += C.dist(draw.pts[i - 1], p); }); return '<h2>Route zeichnen: ' + km(m) + ' km</h2><p>Tippe auf der Karte die Straßen entlang, an jeder Ecke und Kurve einmal.</p><label for="pn">Name der Route</label><input type="text" id="pn" maxlength="80" value="' + esc(draw.name) + '"><div class="row" style="margin-top:10px"><button type="button" class="go grow" data-a="psave"' + (draw.pts.length < 2 ? ' disabled' : '') + '>Speichern</button>' + btn('pundo', 'Zurück') + btn('pcancel', 'Abbrechen') + '</div>'; }
+      return '<h2>Geplante Routen</h2>' + (plans.length ? '<ul>' + plans.map(p => '<li><button type="button" class="item" data-a="plan" data-x="' + p.id + '"><b>' + esc(p.name) + '</b><span class="n">' + Math.round(p.c.share * 100) + ' %</span><span>' + km(p.c.total) + ' km, noch ' + km(p.c.total - p.c.done) + ' km offen</span><span>seit ' + day(p.since) + '</span><div class="bar"><i style="width:' + p.c.share * 100 + '%"></i></div></button><div class="row" style="padding-bottom:10px">' + btn('preset', 'Neu beginnen', '', p.id) + del('pdel', p.id) + '</div></li>').join('') + '</ul>' : '<p>Zeichne eine Route auf die Karte. Beim Laufen wird sie Stück für Stück grün.</p>') + '<div class="row">' + btn('pnew', 'Neue Route', 'go big') + '</div>';
+    },
+    tours() {
+      const t = openTour && tours.find(t => t.id === openTour);
+      if (t) { const a = an(t); return btn('tback', 'Alle Touren') + '<div style="height:12px"></div><label for="tn">Name</label><input type="text" id="tn" maxlength="80" value="' + esc(t.name) + '"><p class="mute" style="margin-top:6px">' + day(t.start) + ', ' + hm(t.start) + ' bis ' + hm(t.end) + '</p>' + stats([[km(a.m), 'Kilometer'], [min(t.dur), 'Gesamtzeit'], [min(a.giveMs), 'davon verteilt']]) + '<h3>Abschnitte</h3><p class="mute">Falsch erkannt? Tippe auf den Knopf, um es zu ändern.</p><ul>' + a.runs.map((r, i) => '<li class="row" style="padding:8px 0"><span class="grow">' + hm(t.pts[r.a][2]) + ' bis ' + hm(t.pts[r.b][2]) + '<br><span class="mute">' + km(C.length(t.pts.slice(r.a, r.b + 1))) + ' km</span></span>' + btn('flip', r.give ? 'Verteilt' : 'Nur gelaufen', r.give ? 'go' : '', i) + '</li>').join('') + '</ul><div class="row">' + del('tdel', t.id) + '</div>'; }
+      if (!tours.length) return '<h2>Noch keine Touren</h2><p>Gespeicherte Touren stehen hier mit Kilometern und Zeit.</p>';
+      return '<h2>' + tours.length + (tours.length === 1 ? ' Tour, ' : ' Touren, ') + km(tours.reduce((s, t) => s + an(t).m, 0)) + ' km</h2><ul>' + tours.slice().sort((a, b) => b.start - a.start).map(t => '<li><button type="button" class="item" data-a="tour" data-x="' + t.id + '"><b>' + esc(t.name) + '</b><span class="n">' + km(an(t).m) + ' km</span><span>' + day(t.start) + '</span><span>' + min(t.dur) + ', davon ' + min(an(t).giveMs) + ' verteilt</span></button></li>').join('') + '</ul>';
+    },
+    more() {
+      return '<h2>Einstellungen</h2><label for="kmh"><b>Verteilen erkennen bis <span id="kv">' + set.kmh.toLocaleString('de-DE') + '</span> km/h</b></label><input type="range" id="kmh" min="2" max="5" step="0.1" value="' + set.kmh + '"><p class="mute">Kommst du langsamer voran, weil du an Häusern hältst, zählt es als verteilt. Wird dein Rückweg mitgezählt, stell den Wert niedriger. Fehlen verteilte Straßen, stell ihn höher.</p><label class="opt">Laufspuren auf der Karte zeigen<input type="checkbox" id="tracks"' + (set.tracks ? ' checked' : '') + '></label><p class="mute">Gezählt wird pro Tour: Beide Straßenseiten in einer Tour sind 1×. Läufst du die Straße in einer neuen Tour wieder ab, sind es 2×.</p><h3>Sicherung</h3>' + (D ? '<p class="mute">In der Vorschau nicht verfügbar. In der App kannst du alle Touren als Datei sichern und wieder einlesen.</p>' : '<p class="mute">Alles liegt nur auf diesem Handy. Sichere es ab und zu als Datei.</p><div class="row">' + btn('export', 'Sichern') + '<label class="file">Einlesen<input type="file" id="imp" accept=".json,application/json"></label></div>');
+    }
+  };
+  function render() {
+    const p = $('panel'), y = p.scrollTop, same = p.dataset.v === view + (openTour || ''); p.innerHTML = V[view](); p.dataset.v = view + (openTour || ''); p.scrollTop = same ? y : 0;
+    document.querySelectorAll('#nav button').forEach(b => b.dataset.v === view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+    if (live && view === 'track' && !ending) tick();
+  }
+  const arm = k => { if (armed === k) { armed = null; return true; } armed = k; render(); setTimeout(() => { if (armed === k) { armed = null; if (!ending) render(); } }, 4000); return false; };
+  const A = {
+    start: () => begin(), pocket: () => { pocket.hidden = false; }, pause, mode, end: () => { if (!live.pts.length) { if (arm('empty')) endLive().then(render); else say('Noch kein GPS-Punkt. Nochmal tippen zum Abbrechen.', 4000); return; } if (!live.paused) pause(); liveA = C.analyse(live, set.kmh); ending = true; render(); },
+    back: () => { ending = false; pause(); }, save: () => finish($('nm').value.trim()), drop: () => { if (arm('drop')) endLive().then(() => { recount(); paint(); render(); }); },
+    street: x => focusStreet(streets.find(s => s.id == x)), tour: x => { openTour = x; follow = false; paint(); fit(tours.find(t => t.id === x).pts); render(); }, tback: () => { openTour = null; paint(); render(); },
+    tdel: x => { if (!arm('tdel' + x)) return; store.del('tour:' + x); tours = tours.filter(t => t.id !== x); openTour = null; rebuild(); render(); },
+    flip: i => { const t = tours.find(t => t.id === openTour), r = an(t).runs[i]; (t.fixes = t.fixes || []).push([t.pts[r.a][2], t.pts[r.b][2], r.give ? 0 : 1]); t._a = null; save('tour:' + t.id, clean(t)); rebuild(); render(); },
+    pnew: () => { draw = { name: 'Route ' + (plans.length + 1), pts: [] }; follow = false; render(); }, pundo: () => { draw.pts.pop(); paintTop(); render(); }, pcancel: () => { draw = null; paintTop(); render(); },
+    psave: () => { plans.push({ id: 'p' + Date.now(), name: $('pn').value.trim() || draw.name, pts: draw.pts, since: now() }); draw = null; keepPlans(); }, plan: x => { follow = false; fit(plans.find(p => p.id === x).pts); },
+    preset: x => { plans.find(p => p.id === x).since = now(); keepPlans(); say('Die Route beginnt wieder bei 0 %', 3000); }, pdel: x => { if (arm('pdel' + x)) { plans = plans.filter(p => p.id !== x); keepPlans(); } }, export: exportAll
+  };
+  function keepPlans() { save('plans', plans.map(clean)).catch(() => {}); recount(); paint(); render(); }
+  $('panel').addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset.x); });
+  $('panel').addEventListener('input', e => { if (e.target.id === 'pn') draw.name = e.target.value; if (e.target.id === 'kmh') $('kv').textContent = (+e.target.value).toLocaleString('de-DE'); });
+  $('panel').addEventListener('change', e => {
+    const i = e.target.id, v = e.target.value;
+    if (i === 'filter') { filter = v; render(); }
+    if (i === 'since') { set.since = +v; recount(); paint(); render(); }
+    if (i === 'tracks') { set.tracks = e.target.checked; paint(); }
+    if (i === 'kmh') { set.kmh = +v; tours.forEach(t => t._a = null); rebuild(); }
+    if (i === 'tn') { const t = tours.find(t => t.id === openTour); t.name = v.trim() || t.name; save('tour:' + t.id, clean(t)); }
+    if (i === 'imp' && e.target.files[0]) importAll(e.target.files[0]);
+    if (['since', 'tracks', 'kmh'].includes(i)) save('settings', set).catch(() => {});
+  });
+  $('nav').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (draw && b.dataset.v !== 'plans') { say('Speichere die Route zuerst oder brich ab.', 3000); return; } view = b.dataset.v; openTour = null; recount(); paint(); render(); });
+  $('load').addEventListener('click', loadStreets);
+  $('locate').addEventListener('click', async () => {
+    follow = true; if (live && lastFix) { map.setView(lastFix.p, Math.max(17, map.getZoom())); return; }
+    if (D) { map.setView(D.center, 16); return; }
+    say('Suche deinen Standort …'); let stop, done = false;
+    const end = () => { done = true; if (stop) stop(); };
+    stop = await source(g => { if (done || live) return; end(); say(''); C.setRef(g.lat); lastFix = { p: [g.lat, g.lng], acc: g.acc }; map.setView(lastFix.p, 17); paintMe(); }, m => { end(); say(m === 'denied' ? 'Standort ist nicht erlaubt. Erlaube ihn in den Einstellungen deines Handys.' : m, 7000); });
+    if (done) stop();
+  });
+  new ResizeObserver(() => map.invalidateSize({ pan: false })).observe($('map'));
+
+  async function boot() {
+    let old = null;
+    if (D) {
+      C.setRef(50); ways = D.ways; $('load').hidden = true; map.setView(D.center, 16); map.fitBounds(L.latLngBounds(D.ways.flatMap(w => w.g)), { paddingTopLeft: [14, 110], paddingBottomRight: [14, 14] });
+      for (const p of D.past) { const t0 = Date.now() - p.days * 864e5, f = new C.Filter(), pts = []; for (const g of D.walk(p.legs, t0)) { const q = f.add(g.lat, g.lng, g.t, g.acc); if (q) pts.push(q); } const e = pts[pts.length - 1][2]; tours.push({ id: 'd' + p.days, name: p.name, start: t0, end: e, dur: e - t0, pts }); }
+      const g = n => D.ways.find(w => w.name === n).g; plans.push({ id: 'p1', name: 'Südrunde', since: Date.now() - 6 * 864e5, pts: [...g('Lindenstraße'), ...g('Am Mühlbach').slice(3), ...g('Schulstraße').slice().reverse()] });
+    } else {
+      try { await store.open(); for (const [k, v] of await store.all()) { if (k.startsWith('tour:')) tours.push(v); else if (k === 'plans') plans = v; else if (k === 'ways') ways = v; else if (k === 'settings') Object.assign(set, v); else if (k === 'live') old = v; } }
+      catch (e) { say('Der Speicher ist gesperrt (privates Surfen?). Touren gehen beim Schließen verloren.'); }
+      const p = tours[0] && tours[0].pts[0] || ways[0] && ways[0].g[0] || set.view; if (p) C.setRef(p[0]);
+      if (set.view) map.setView([set.view[0], set.view[1]], set.view[2]);
+      if (!native && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+    regroup(); rebuild();
+    if (old && old.pts && old.pts.length) { // App wurde mitten in der Tour beendet
+      live = old; C.setRef(old.pts[0][0]); if (!live.paused) { live.paused = true; live.pauseAt = old.pts[old.pts.length - 1][2]; }
+      await begin(true); say('Deine letzte Tour ist noch da. Tippe auf „Weiter“ oder „Beenden“.', 9000);
+    } else render();
+  }
+  boot();
+})();

@@ -1,0 +1,7 @@
+{
+  "appId": "de.flyertracker.app",
+  "appName": "Flyer-Tracker",
+  "webDir": "docs",
+  "appendUserAgent": "FlyerTracker/1.0",
+  "android": { "useLegacyBridge": true }
+}

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Flyer-Tracker</title>
+<meta name="claude:search" content="Flyer-Tracker: Karten-App für das Verteilen von Flyern. Sie zeichnet den Weg per GPS auf, zeigt erledigte und offene Straßen in Farbe, zählt wie oft jede Straße dran war und speichert Touren mit Kilometern und Minuten. Große Karte mit Bedienfeld darunter.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Flyer">
+<meta name="theme-color" content="#ffffff">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="map" aria-label="Karte"></main>
+<div id="top"><p id="hint" role="status" hidden></p></div>
+<div id="mapbtns"><button id="locate" type="button">Mein Standort</button><button id="load" type="button">Straßen laden</button></div>
+<section id="dock">
+  <div id="panel"></div>
+  <nav id="nav" aria-label="Bereiche">
+    <button type="button" data-v="track">Tour</button><button type="button" data-v="streets">Straßen</button><button type="button" data-v="plans">Routen</button><button type="button" data-v="tours">Verlauf</button><button type="button" data-v="more">Mehr</button>
+  </nav>
+</section>
+<div id="pocket" hidden><p id="pk1"></p><p id="pk2"></p><button id="unlock" type="button">Zum Entsperren halten</button></div>
+<script src="capacitor.js"></script>
+<script src="leaflet.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
