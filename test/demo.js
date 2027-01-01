@@ -35,18 +35,18 @@
     }
   }
   const ways = Object.entries(S).map(([name, l], i) => ({ id: i + 1, name, g: l.map(p => ll(...p)) }));
-  const houses = [];
+  const houses = [], addr = [];
   for (const n of ['Ahornweg', 'Birkenweg', 'Gartenstraße', 'Lindenstraße', 'Schulstraße']) for (let i = 1; i < 4; i++) {
     const [ax, ay] = S[n][i - 1], [bx, by] = S[n][i], d = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / d, uy = (by - ay) / d;
     for (let m = 24; m < d - 18; m += 22) for (const s of [-1, 1]) {
       const c = (a, b) => ll(ax + ux * (m + a) - uy * s * b, ay + uy * (m + a) + ux * s * b), w = 6 + rnd() * 2, h = 24 + rnd() * 6;
       if (n === 'Gartenstraße' && i === 2 && s < 0) continue;
-      houses.push([c(-w, 13), c(w, 13), c(w, h), c(-w, h)]);
+      addr.push(['d' + addr.length, ...c(0, 20), n, String(addr.filter(a => a[3] === n).length + 1)]); houses.push([c(-w, 13), c(w, 13), c(w, h), c(-w, h)]);
     }
   }
   const poly = a => a.map(p => ll(...p));
   root.Demo = {
-    center: ll(-10, -10), ways, houses, walk,
+    center: ll(-10, -10), ways, houses, addr, walk,
     park: poly([[-105, -28], [85, -30], [85, -104], [-105, -102]]),
     water: poly([[372, 330], [350, 190], [366, 60], [348, -90], [362, -330]]),
     past: [

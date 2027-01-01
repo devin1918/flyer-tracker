@@ -1,0 +1,45 @@
+// Straßen, Wege und Hausnummern aus OpenFreeMap-Vektorkacheln (OpenStreetMap-Daten), Zoomstufe 14, ca. 1,5 x 1,5 km je Kachel
+(function (root) {
+  'use strict';
+  function decode(u,want){let p=0;const V=()=>{let r=0,s=1,b;do{b=u[p++];r+=(b&127)*s;s*=128}while(b>127);return r},D=new TextDecoder(),out={};
+  const msg=(end,f)=>{while(p<end){const k=V(),t=k&7;if(t===2){const l=V(),e=p+l;f(k>>3,e,l);p=e}else if(t===0)f(k>>3,null,V());else if(t===5)p+=4;else p+=8}};
+  msg(u.length,(f,e)=>{if(f!==3)return;const L={name:'',keys:[],vals:[],ft:[],extent:4096};msg(e,(f,e,l)=>{if(f===1)L.name=D.decode(u.subarray(p,e));else if(f===3)L.keys.push(D.decode(u.subarray(p,e)));else if(f===4){let v=null;msg(e,(f,e,x)=>{v=f===1?D.decode(u.subarray(p,e)):x});L.vals.push(v)}else if(f===5)L.extent=l;else if(f===2)L.ft.push([p,e])});
+  if(!want.includes(L.name))return;out[L.name]={extent:L.extent,ft:L.ft.map(([a,e])=>{p=a;let tags=[],g=[],type=0;msg(e,(f,e,x)=>{if(f===2)while(p<e)tags.push(V());else if(f===3)type=x;else if(f===4)while(p<e)g.push(V())});const t={};for(let i=0;i<tags.length;i+=2)t[L.keys[tags[i]]]=L.vals[tags[i+1]];const lines=[];let x=0,y=0,c=null;for(let i=0;i<g.length;){const cmd=g[i]&7;let n=g[i++]>>3;if(cmd===7)continue;while(n--){const z=v=>v%2?-(v+1)/2:v/2;x+=z(g[i++]);y+=z(g[i++]);if(cmd===1)lines.push(c=[]);c.push([x,y])}}return{t,type,lines}})}});return out}
+  const Z = 14, N = 2 ** Z, EXT = 4096;
+  const ll = (x, y) => [+(Math.atan(Math.sinh(Math.PI * (1 - 2 * y / N))) * 180 / Math.PI).toFixed(6), +(x / N * 360 - 180).toFixed(6)];
+  const tile = (lat, lng) => [(lng + 180) / 360 * N, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * N];
+  function tiles(s, w, n, e) { const a = tile(n, w), b = tile(s, e), out = []; for (let x = Math.floor(a[0]); x <= Math.floor(b[0]); x++) for (let y = Math.floor(a[1]); y <= Math.floor(b[1]); y++) out.push([x, y]); return out; }
+  // Linien am Kachelrand abschneiden, Nachbarkacheln überlappen sonst
+  function clip(line) {
+    const out = []; let cur = null;
+    for (let i = 1; i < line.length; i++) {
+      const [x0, y0] = line[i - 1], [x1, y1] = line[i], dx = x1 - x0, dy = y1 - y0; let a = 0, b = 1, ok = dx || dy;
+      for (const [p, q] of [[-dx, x0], [dx, EXT - x0], [-dy, y0], [dy, EXT - y0]]) { if (!p) { if (q < 0) ok = false; } else { const r = q / p; if (p < 0) a = Math.max(a, r); else b = Math.min(b, r); } }
+      if (!ok || a >= b) { cur = null; continue; }
+      const A = [x0 + dx * a, y0 + dy * a], B = [x0 + dx * b, y0 + dy * b]; if (!cur || a > 0) out.push(cur = [A]); cur.push(B); if (b < 1) cur = null;
+    }
+    return out;
+  }
+  const ROAD = /^(primary|secondary|tertiary|minor|service)$/, WAY = /^(primary|secondary|tertiary|minor|service|track|path)$/;
+  function parse(buf, tx, ty) {
+    const t = decode(new Uint8Array(buf), ['transportation', 'transportation_name', 'housenumber']), w = [], h = [], seg = new Set(), key = (a, b) => a + '' < b + '' ? a + '|' + b : b + '|' + a;
+    const put = (line, name, hw) => { for (const c of clip(line)) w.push({ name, hw, g: c.map(p => ll(tx + p[0] / EXT, ty + p[1] / EXT)) }); };
+    for (const f of t.transportation_name ? t.transportation_name.ft : []) {
+      const c = f.t.class, road = ROAD.test(c) || f.t.subclass === 'pedestrian'; if (!f.t.name || !road) continue;
+      for (const l of f.lines) { for (let i = 1; i < l.length; i++) seg.add(key(l[i - 1], l[i])); put(l, f.t.name, c); }
+    }
+    for (const f of t.transportation ? t.transportation.ft : []) { // namenlose Verbindungswege, nur zum Durchlaufen
+      if (f.type !== 2 || !WAY.test(f.t.class) || f.t.access === 'no') continue;
+      for (const l of f.lines) { let cur = null; for (let i = 1; i < l.length; i++) { if (seg.has(key(l[i - 1], l[i]))) { if (cur) put(cur, '', f.t.class); cur = null; continue; } if (!cur) cur = [l[i - 1]]; cur.push(l[i]); } if (cur) put(cur, '', f.t.class); }
+    }
+    for (const f of t.housenumber ? t.housenumber.ft : []) for (const l of f.lines) for (const [x, y] of l) if (x >= 0 && y >= 0 && x < EXT && y < EXT) h.push([...ll(tx + x / EXT, ty + y / EXT), '', String(f.t.housenumber)]);
+    return { w, h };
+  }
+  async function load(s, w, n, e) {
+    const get = async u => { for (let i = 0; ; i++) try { const r = await fetch(u, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error('Fehler ' + r.status); return r; } catch (x) { if (i === 2) throw x; await new Promise(r => setTimeout(r, 800)); } };
+    const url = (await (await get('https://tiles.openfreemap.org/planet')).json()).tiles[0];
+    return Promise.all(tiles(s, w, n, e).map(async ([x, y]) => ({ k: x + '-' + y, ...parse(await (await get(url.replace('{z}', Z).replace('{x}', x).replace('{y}', y))).arrayBuffer(), x, y) })));
+  }
+  const api = { load, tiles, parse, clip };
+  if (typeof module !== 'undefined') module.exports = api; else root.Tiles = api;
+})(typeof self !== 'undefined' ? self : this);

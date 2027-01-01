@@ -173,7 +173,7 @@
 
   // ids: optionale Menge erlaubter Touren (z. B. nur die letzten 30 Tage)
   function cover(pcs, indexes, ids, reach) {
-    let total = 0, done = 0; const seen = new Set();
+    let total = 0, done = 0, hd = 0; const seen = new Set();
     for (const p of pcs) {
       p.n = 0; p.walked = false;
       for (const ix of indexes) {
@@ -181,12 +181,12 @@
         for (const id of r.give) if (!ids || ids.has(id)) { p.n++; seen.add(id); }
         for (const id of r.walk) if (!ids || ids.has(id)) p.walked = true;
       }
-      total += p.m; if (p.n) done += p.m;
+      total += p.m; if (p.n) { done += p.m; hd += (p.hr || 0) + (p.hl || 0); }
     }
     // Wie oft war die Straße dran: so oft, wie mindestens 70 % der Länge erreicht wurden
     let times = 0;
     while (total && pcs.reduce((s, p) => s + (p.n > times ? p.m : 0), 0) >= total * .7) times++;
-    return { total, done, share: total ? done / total : 0, times, seen };
+    return { total, done, hd, share: total ? done / total : 0, times, seen };
   }
 
   // Schreibweisen angleichen: "Garten Str." = "Gartenstraße", "Mühlbach" = "Muehlbach"
@@ -206,10 +206,46 @@
       for (const o of near.slice(1)) { g.ways.push(...o.ways); gs.splice(gs.indexOf(o), 1); }
       g.ways.push(w);
     }
-    for (const g of gs) { g.id = Math.min(...g.ways.map(w => w.id)); g.pcs = g.ways.flatMap(w => pieces(w.g)); }
-    return gs.filter(g => g.pcs.length);
+    for (const g of gs) { g.pcs = g.ways.flatMap(w => pieces(w.g)); }
+    return gs.filter(g => g.pcs.length).map((g, i) => Object.assign(g, { id: i + 1 }));
   }
 
-  const api = { setRef, xy, dist, Filter, length, classify, analyse, Index, pieces, cover, groupStreets, find, REACH };
+  // Häuser [id, lat, lng, straße, hausnummer] der Straße gleichen Namens zuordnen, je Stück rechts (hr) und links (hl) der Linienrichtung
+  function assign(streets, houses) {
+    const by = new Map(), EST = 15;
+    for (const g of streets) { g.h = 0; g.seen = new Map(); for (const p of g.pcs) p.hr = p.hl = 0; const n = norm(g.name); if (!by.has(n)) by.set(n, []); by.get(n).push(g); }
+    const grid = new Map(), at = (x, y) => Math.floor(x / 60) + ',' + Math.floor(y / 60);
+    for (const g of streets) for (const p of g.pcs) { const k = at(p.x, p.y); if (!grid.has(k)) grid.set(k, []); grid.get(k).push([g, p]); }
+    for (const h of houses) {
+      const q = xy([h[1], h[2]]); let b = null, m = h[3] ? 120 : 60, bg = null;
+      const look = (g, p) => { const d = Math.hypot(p.x - q[0], p.y - q[1]); if (d < m) { m = d; b = p; bg = g; } };
+      if (h[3]) { for (const g of by.get(norm(h[3])) || []) for (const p of g.pcs) look(g, p); }
+      else for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const [g, p] of grid.get(at(q[0] + i * 60, q[1] + j * 60)) || []) look(g, p); // ohne Straßenname: nächste Straße
+      const nr = h[4].toLowerCase().replace(/\s/g, ''); if (!b) continue; const old = bg.seen.get(nr); if (old && old.some(o => Math.hypot(o[0] - q[0], o[1] - q[1]) < 40)) continue; // Läden im selben Haus nicht doppelt zählen
+      bg.seen.set(nr, (old || []).concat([q])); bg.h++; if (b.dir[1] * (q[0] - b.x) - b.dir[0] * (q[1] - b.y) > 0) b.hr++; else b.hl++;
+    }
+    const known = streets.filter(g => g.h).length >= streets.length * .2; // Gebiet hat Hausnummern in der Karte
+    for (const g of streets) {
+      delete g.seen; g.est = false; g.none = known && !g.h;
+      if (!known && !g.h) { g.est = true; for (const p of g.pcs) { p.hr = p.hl = p.m / EST / 2; g.h += p.m / EST; } } // ohne Daten: grob ein Haus je 15 m Straße
+    }
+    return known;
+  }
+
+  // Kreuzungen dicht machen: fast gleiche Punkte zusammenlegen, Enden an durchlaufende Straßen anschließen
+  function weld(ways) {
+    const SNAP = 1.5, pts = new Map(), cell = (x, y, c) => Math.floor(x / c) + ',' + Math.floor(y / c);
+    const canon = p => { const q = xy(p); for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const o of pts.get(cell(q[0] + i * SNAP, q[1] + j * SNAP, SNAP)) || []) if (Math.hypot(o.q[0] - q[0], o.q[1] - q[1]) < SNAP) return o; const o = { p, q }, k = cell(q[0], q[1], SNAP); if (!pts.has(k)) pts.set(k, []); pts.get(k).push(o); return o; };
+    const out = ways.map(w => Object.assign({}, w, { o: w.g.map(canon).filter((p, i, a) => !i || p !== a[i - 1]) })), segs = new Map(), ins = new Map();
+    out.forEach((w, n) => { for (let i = 1; i < w.o.length; i++) { const a = w.o[i - 1].q, b = w.o[i].q, k = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 20), seen = new Set(); for (let t = 0; t <= k; t++) { const c = cell(a[0] + (b[0] - a[0]) * t / k, a[1] + (b[1] - a[1]) * t / k, 20); if (!seen.has(c)) { seen.add(c); if (!segs.has(c)) segs.set(c, []); segs.get(c).push([n, i]); } } } });
+    for (const w of out) for (const e of [w.o[0], w.o[w.o.length - 1]]) { if (!e || e.done) continue; e.done = true; const hit = new Set(); for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const [n, k] of segs.get(cell(e.q[0] + i * 10, e.q[1] + j * 10, 20)) || []) {
+      const id = n + ':' + k; if (hit.has(id) || out[n].o.includes(e)) continue; hit.add(id); const a = out[n].o[k - 1].q, b = out[n].o[k].q, l = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2, t = l ? ((e.q[0] - a[0]) * (b[0] - a[0]) + (e.q[1] - a[1]) * (b[1] - a[1])) / l : 0;
+      if (t > 0 && t < 1 && Math.hypot(a[0] + (b[0] - a[0]) * t - e.q[0], a[1] + (b[1] - a[1]) * t - e.q[1]) < 2) { if (!ins.has(n)) ins.set(n, []); ins.get(n).push([k, t, e]); }
+    } }
+    for (const [n, l] of ins) for (const [k, , e] of l.sort((a, b) => b[0] - a[0] || b[1] - a[1])) out[n].o.splice(k, 0, e);
+    return out.filter(w => w.o.length > 1).map(w => { const r = Object.assign({}, w, { g: w.o.map(o => o.p) }); delete r.o; return r; });
+  }
+
+  const api = { weld, setRef, xy, dist, Filter, length, classify, analyse, Index, pieces, cover, groupStreets, assign, find, REACH };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(typeof self !== 'undefined' ? self : this);

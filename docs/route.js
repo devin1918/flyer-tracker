@@ -19,8 +19,11 @@
     const link = (u, v, pts, o) => { let m = 0; for (let i = 1; i < pts.length; i++) m += C.dist(pts[i - 1], pts[i]); const e = Object.assign({ i: edges.length, u, v, pts, m }, o); edges.push(e); adj[u].push(e.i); if (u !== v) adj[v].push(e.i); return e; };
     for (const w of ways) {
       let s = 0;
-      for (let i = 1; i < w.g.length; i++) if (i === w.g.length - 1 || use.get(key(w.g[i])) > 1) { const pts = w.g.slice(s, i + 1); s = i; if (pts.length > 1) link(node(pts[0]), node(pts[pts.length - 1]), pts, { name: w.name || '', one: !!w.o, big: BIG.test(w.hw || '') }); }
+      for (let i = 1; i < w.g.length; i++) if (i === w.g.length - 1 || use.get(key(w.g[i])) > 1) { const pts = w.g.slice(s, i + 1); s = i; if (pts.length > 1) link(node(pts[0]), node(pts[pts.length - 1]), pts, { name: w.name || '', one: false, big: BIG.test(w.hw || '') }); }
     }
+    // Zweispurig getrennte Straßen sind zwei parallele Linien: dort hat jede Linie nur eine Häuserseite
+    const big = edges.filter(e => e.big && e.name).map(e => [e, C.pieces(e.pts)]);
+    for (const [e, ps] of big) { const n = ps.filter(p => big.some(([f, qs]) => f !== e && f.name === e.name && qs.some(q => { const x = q.x - p.x, y = q.y - p.y, s = Math.abs(x * p.dir[1] - y * p.dir[0]); return s > 5 && s < 28 && Math.abs(x * p.dir[0] + y * p.dir[1]) < 15 && Math.abs(p.dir[0] * q.dir[0] + p.dir[1] * q.dir[1]) > .9; }))).length; if (n > ps.length * .6) e.one = true; }
     return { nodes, edges, adj, link };
   }
   function dijkstra(G, src, stop) {
@@ -96,15 +99,16 @@
     }
     out.reverse(); if (!o.loop) while (out.length && !inst[out[out.length - 1].k].give) out.pop();
     // 4. Abschnitte mit Straßenseite
-    const first = new Map(), legs = []; let giveS = 0, walkS = 0, m = 0, walkM = 0;
+    const first = new Map(), legs = []; let giveS = 0, hs = 0, walkS = 0, m = 0, walkM = 0;
     for (const s of out) {
-      const x = inst[s.k], e = G.edges[x.i], pts = s.rev ? e.pts.slice().reverse() : e.pts; let side = '', back = false;
+      const x = inst[s.k], e = G.edges[x.i], pts = s.rev ? e.pts.slice().reverse() : e.pts; let side = '', back = false, h = 0;
       if (x.give) { if (two(e, o.sides) || both.has(x.i)) { side = first.has(x.i) && first.get(x.i) === s.rev ? 'l' : 'r'; if (first.has(x.i)) back = true; first.set(x.i, s.rev); giveS += giveTime(e, o.sides, o.v) / 2; } else { side = e.one ? 'e' : 'z'; giveS += giveTime(e, o.sides, o.v); } }
-      else { walkS += e.m / WALK; walkM += e.m; }
+      if (x.give && o.houses) { const c = o.houses(e); h = side === 'z' || side === 'e' ? c[0] + c[1] : (side === 'r') !== s.rev ? c[0] : c[1]; hs += h; }
+      if (!x.give) { walkS += e.m / WALK; walkM += e.m; }
       m += e.m; const L = legs[legs.length - 1];
-      if (L && L.give === x.give && L.side === side && (L.name === e.name || !x.give) && !!L.air === !!e.air) { L.pts.push(...pts.slice(1)); L.m += e.m; L.ids.add(x.i); if (back && L.ids.size < ++L.n) L.back = true; } else legs.push({ name: e.name, give: x.give, side, m: e.m, pts: pts.slice(), air: !!e.air, ids: new Set([x.i]), n: 1 });
+      if (L && L.give === x.give && L.side === side && (L.name === e.name || !x.give) && !!L.air === !!e.air) { L.pts.push(...pts.slice(1)); L.m += e.m; L.h += h; L.ids.add(x.i); if (back && L.ids.size < ++L.n) L.back = true; } else legs.push({ name: e.name, give: x.give, side, m: e.m, pts: pts.slice(), air: !!e.air, h, ids: new Set([x.i]), n: 1 });
     }
-    return { legs, m, walkM, s: giveS + walkS, streets: [...new Set(req.map(e => e.name))], lines: req.map(e => e.pts) };
+    return { legs, m, h: hs, walkM, s: giveS + walkS, streets: [...new Set(req.map(e => e.name))], req: req.map(e => e.i), lines: req.map(e => e.pts) };
   }
 
   // o: start [lat,lng], need(edge)->bool, sides 'auto'|'zig'|'sep', maxS Sekunden oder 0, loop, v Verteiltempo m/s
