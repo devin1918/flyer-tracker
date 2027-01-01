@@ -28,7 +28,7 @@
   const save = (k, v) => store.set(k, v).catch(e => { say('Speichern fehlgeschlagen: ' + (e && e.message || e), 9000); throw e; });
 
   // ---------- Zustand ----------
-  let tours = [], plans = [], cells = new Map(), area = [], net = [], hmap = new Map(), streets = [];
+  let tours = [], plans = [], cells = new Map(), area = [], hide = [], net = [], hmap = new Map(), streets = [];
   let set = { kmh: 3.5, since: 0, tracks: true, view: null };
   let index = new C.Index(), ids = null, liveIx = new C.Index();
   let view = 'track', openTour = null, openPlan = null, draw = null, filter = 'all', ending = false, armed = null, follow = true;
@@ -124,7 +124,8 @@
   const pk = p => p.x.toFixed(1) + ',' + p.y.toFixed(1);
   function regroup() { const all = [...cells.values()]; net = C.weld(all.flatMap(c => c.w)); const gs = C.groupStreets(net.filter(w => w.name)), inside = p => D || area.some(b => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]);
     C.assign(gs, all.flatMap(c => c.h).map((h, i) => [i, ...h])); const onPlan = new Set(); if (plans.length && net.length) { const G = R.graph(net); for (const p of plans) for (const i of pick(G, planLines(p), !p.legs)) for (const q of C.pieces(G.edges[i].pts)) onPlan.add(pk(q)); }
-    streets = gs.filter(s => s.pcs.some(p => inside(p.p) || onPlan.has(pk(p)))); for (const s of streets) s.c = C.cover(s.pcs, [], null); hmap = new Map(); for (const s of gs) for (const p of s.pcs) if (p.hr || p.hl) hmap.set(pk(p), [p.hr, p.hl]); }
+    const gone = s => hide.some(h => h[0] === s.name && s.pcs.some(p => C.dist(p.p, h[1]) < 60));
+    streets = gs.filter(s => { s.plan = s.pcs.some(p => onPlan.has(pk(p))); return s.plan || s.pcs.some(p => inside(p.p)) && !gone(s); }); for (const s of streets) s.c = C.cover(s.pcs, [], null); hmap = new Map(); for (const s of gs) for (const p of s.pcs) if (p.hr || p.hl) hmap.set(pk(p), [p.hr, p.hl]); }
   const sideHouses = pts => C.pieces(pts).reduce((a, p) => { const h = hmap.get(pk(p)); return h ? [a[0] + h[0], a[1] + h[1]] : a; }, [0, 0]);
   const ca = n => 'ca. ' + Math.round(n).toLocaleString('de-DE') + (Math.round(n) === 1 ? ' Haus' : ' Häuser');
   const openH = () => streets.reduce((s, x) => s + x.h - x.c.hd, 0);
@@ -235,11 +236,15 @@
   async function endLive() { if (stopSrc) try { await stopSrc(); } catch (e) { /* schon beendet */ } stopSrc = null; if (lock) lock.release().catch(() => {}); lock = null; if (sync && live) sync.endLive(); live = null; liveA = null; lastFix = null; ending = false; liveIx = new C.Index(); me.clearLayers(); await store.del('live').catch(() => {}); }
 
   // ---------- Straßen von OpenStreetMap ----------
+  let big = 0; // Zeitpunkt der Rückfrage bei sehr vielen Straßen
   async function loadStreets() {
     if (map.getZoom() < 14) { say('Zoom näher heran, damit nur dein Gebiet geladen wird.', 5000); return; }
     const b = map.getBounds(); say('Straßen werden geladen …'); $('load').disabled = true;
     try {
       const got = await window.Tiles.load(b.getSouth(), b.getWest(), b.getNorth(), b.getEast()), before = streets.length;
+      C.setRef(b.getCenter().lat); const n = new Set(got.flatMap(c => c.w).filter(w => w.name && w.g.some(p => b.contains(p))).map(w => w.name)).size;
+      if (n > 60 && Date.now() - big > 12000) { big = Date.now(); $('load').textContent = 'Ja, alle ' + n + ' laden'; say('Hier sind ' + n + ' Straßen. Zoom näher heran für weniger, oder tippe nochmal, um alle zu laden.', 12000); setTimeout(() => { $('load').textContent = 'Straßen laden'; }, 12000); $('load').disabled = false; return; }
+      big = 0; $('load').textContent = 'Straßen laden'; hide = hide.filter(h => !b.contains(h[1])); await save('hide', hide); touch('hide');
       for (const c of got) { C.setRef(b.getCenter().lat); cells.set(c.k, c); await save('cell:' + c.k, c); touch('cell:' + c.k); }
       area = area.filter(x => !(x[0] >= b.getSouth() && x[1] >= b.getWest() && x[2] <= b.getNorth() && x[3] <= b.getEast())).concat([[b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map(x => +x.toFixed(6))]);
       await save('area', area); touch('area'); regroup(); recount(); paint(); view = 'streets'; render();
@@ -349,13 +354,14 @@
   async function connect(code, fresh) {
     try {
       let dev = null; try { dev = localStorage.getItem('geraet'); if (!dev) localStorage.setItem('geraet', dev = 'g' + Math.random().toString(36).slice(2, 10)); } catch (e) { dev = 'g' + Math.random().toString(36).slice(2, 10); }
-      for (const t of tours) sv['tour:' + t.id] = sv['tour:' + t.id] || 1; for (const p of plans) sv['plan:' + p.id] = sv['plan:' + p.id] || 1; for (const k of cells.keys()) sv['cell:' + k] = sv['cell:' + k] || 1; if (area.length) sv.area = sv.area || 1;
+      for (const t of tours) sv['tour:' + t.id] = sv['tour:' + t.id] || 1; for (const p of plans) sv['plan:' + p.id] = sv['plan:' + p.id] || 1; for (const k of cells.keys()) sv['cell:' + k] = sv['cell:' + k] || 1; if (area.length) sv.area = sv.area || 1; if (hide.length) sv.hide = sv.hide || 1;
       const note = (k, v) => { sv[k] = v; return store.set('sv', sv); }, again = () => { clearTimeout(fixT); fixT = setTimeout(() => { regroup(); rebuild(); fillPlans(); if (!ending && !draw && !sug && document.activeElement.tagName !== 'INPUT') render(); }, 250); };
       const s = new window.Sync({
         url: window.SYNC_URL, code, device: dev, versions: sv,
-        get: k => k === 'area' ? area : k.startsWith('cell:') ? cells.get(k.slice(5)) : k.startsWith('tour:') ? (x => x && clean(x))(tours.find(t => 'tour:' + t.id === k)) : (x => x && clean(x))(plans.find(p => 'plan:' + p.id === k)),
+        get: k => k === 'area' ? area : k === 'hide' ? hide : k.startsWith('cell:') ? cells.get(k.slice(5)) : k.startsWith('tour:') ? (x => x && clean(x))(tours.find(t => 'tour:' + t.id === k)) : (x => x && clean(x))(plans.find(p => 'plan:' + p.id === k)),
         put: async (k, v, ver) => {
           if (k === 'area') { area = v || []; if (area[0]) C.setRef(area[0][0]); await save('area', area); await note(k, ver); }
+          else if (k === 'hide') { hide = v || []; await save('hide', hide); await note(k, ver); }
           else if (k.startsWith('cell:')) { cells.set(v.k, v); await save(k, v); await note(k, ver); }
           else if (k.startsWith('tour:')) { if (v.pts[0]) C.setRef(v.pts[0][0]); tours = tours.filter(t => t.id !== v.id).concat(v); await save(k, v); await note(k, ver); }
           else if (k.startsWith('plan:')) { plans = plans.filter(p => p.id !== v.id).concat(v); await save('plans', plans.map(clean)); await note(k, ver); }
@@ -379,7 +385,7 @@
 
   // ---------- Sicherung ----------
   async function exportAll() {
-    const txt = JSON.stringify({ app: 'flyer-tracker', v: 2, tours: tours.map(clean), plans: plans.map(clean), cells: [...cells.values()], area, set }), name = 'flyer-tracker-' + new Date().toLocaleDateString('sv') + '.json';
+    const txt = JSON.stringify({ app: 'flyer-tracker', v: 2, tours: tours.map(clean), plans: plans.map(clean), cells: [...cells.values()], area, hide, set }), name = 'flyer-tracker-' + new Date().toLocaleDateString('sv') + '.json';
     try {
       if (native) await window.Capacitor.registerPlugin('Backup').share({ name, data: txt });
       else if (/iP(hone|ad|od)/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [new File([txt], name, { type: 'application/json' })] })) await navigator.share({ files: [new File([txt], name, { type: 'application/json' })] });
@@ -390,7 +396,7 @@
     try {
       const d = JSON.parse(await f.text()); if (d.app !== 'flyer-tracker' || !Array.isArray(d.tours)) throw new Error('Das ist keine Sicherung dieser App');
       const mer = (a, b) => [...new Map([...a, ...(b || [])].map(x => [x.id, x])).values()];
-      tours = mer(tours, d.tours); plans = mer(plans, d.plans); for (const c of d.cells || []) { cells.set(c.k, c); await save('cell:' + c.k, c); touch('cell:' + c.k); } if (d.area) { area = area.concat(d.area.filter(x => !area.some(y => y + '' === x + ''))); await save('area', area); touch('area'); }
+      tours = mer(tours, d.tours); plans = mer(plans, d.plans); for (const c of d.cells || []) { cells.set(c.k, c); await save('cell:' + c.k, c); touch('cell:' + c.k); } if (d.area) { area = area.concat(d.area.filter(x => !area.some(y => y + '' === x + ''))); await save('area', area); touch('area'); } if (d.hide) { hide = hide.concat(d.hide); await save('hide', hide); touch('hide'); }
       for (const t of d.tours) { await save('tour:' + t.id, clean(t)); touch('tour:' + t.id); } for (const p of d.plans || []) touch('plan:' + p.id); await save('plans', plans.map(clean));
       const p = tours[0] && tours[0].pts[0] || area[0]; if (p) C.setRef(p[0]);
       regroup(); rebuild(); render(); say('Sicherung eingelesen', 3000);
@@ -416,7 +422,7 @@
     streets() {
       if (!streets.length) return '<h2>Noch keine Straßen geladen</h2><p>Zoom auf der Karte auf dein Gebiet und tippe dort auf „Straßen laden“.</p>';
       const l = streets.filter(s => filter === 'all' || s.c.share < .9).sort((a, b) => a.c.share - b.c.share || a.name.localeCompare(b.name, 'de')), tot = streets.reduce((s, x) => s + x.c.total, 0), dn = streets.reduce((s, x) => s + x.c.done, 0);
-      return '<h2>' + Math.round(dn / tot * 100) + ' % vom Gebiet erledigt</h2><p>Noch <b>' + ca(openH()) + '</b> offen von ' + ca(streets.reduce((s, x) => s + x.h, 0)).slice(4) + (streets.some(s => s.est) ? '. Hier fehlen Hausnummern in der Karte, die Zahl ist nur grob geschätzt.' : '') + '</p>' + key + '<div class="row"><select id="filter" class="grow" aria-label="Anzeige"><option value="all">Alle Straßen</option><option value="open"' + (filter === 'open' ? ' selected' : '') + '>Nur offene</option></select><select id="since" class="grow" aria-label="Zeitraum">' + [[0, 'Alle Touren'], [30, 'Letzte 30 Tage'], [90, 'Letzte 90 Tage'], [365, 'Letztes Jahr']].map(([d, t]) => '<option value="' + d + '"' + (set.since === d ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div><ul>' + l.map(s => { const last = Math.max(0, ...[...s.c.seen].map(id => id === 'live' ? now() : (tours.find(t => t.id === id) || {}).start || 0)); return '<li><button type="button" class="item" data-a="street" data-x="' + s.id + '"><b>' + esc(s.name) + '</b><span class="n" style="color:' + col(s.c.times) + '">' + (s.c.times ? times(s.c.times) : s.c.done ? 'angefangen' : 'offen') + '</span><span>' + (s.none ? 'Keine Häuser bekannt' : ca(s.h)) + (last ? ', zuletzt ' + day(last) : ', noch nie verteilt') + '</span><span class="n" style="font-weight:400;font-size:14px">' + Math.round(s.c.share * 100) + ' %</span><div class="bar"><i style="width:' + s.c.share * 100 + '%"></i></div></button></li>'; }).join('') + '</ul><div class="row">' + (D ? '' : btn('clear', armed === 'clear' ? 'Wirklich leeren?' : 'Straßenliste leeren', 'danger')) + '</div>';
+      return '<h2>' + Math.round(dn / tot * 100) + ' % vom Gebiet erledigt</h2><p>Noch <b>' + ca(openH()) + '</b> offen von ' + ca(streets.reduce((s, x) => s + x.h, 0)).slice(4) + (streets.some(s => s.est) ? '. Hier fehlen Hausnummern in der Karte, die Zahl ist nur grob geschätzt.' : '') + '</p>' + key + '<div class="row"><select id="filter" class="grow" aria-label="Anzeige"><option value="all">Alle Straßen</option><option value="open"' + (filter === 'open' ? ' selected' : '') + '>Nur offene</option></select><select id="since" class="grow" aria-label="Zeitraum">' + [[0, 'Alle Touren'], [30, 'Letzte 30 Tage'], [90, 'Letzte 90 Tage'], [365, 'Letztes Jahr']].map(([d, t]) => '<option value="' + d + '"' + (set.since === d ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div>' + (!D && plans.length && streets.some(s => !s.plan) ? '<div class="row">' + btn('onlyplan', armed === 'onlyplan' ? 'Wirklich? ' + streets.filter(s => !s.plan).length + ' Straßen entfernen' : 'Nur Straßen meiner Routen behalten', 'grow') + '</div>' : '') + '<ul>' + l.map(s => { const x = s.plan || D ? '' : '<button type="button" class="x" data-a="shide" data-x="' + s.id + '" aria-label="' + esc(s.name) + ' entfernen">✕</button>', last = Math.max(0, ...[...s.c.seen].map(id => id === 'live' ? now() : (tours.find(t => t.id === id) || {}).start || 0)); return '<li class="' + (x ? 'hasx' : '') + '">' + x + '<button type="button" class="item" data-a="street" data-x="' + s.id + '"><b>' + esc(s.name) + '</b><span class="n" style="color:' + col(s.c.times) + '">' + (s.c.times ? times(s.c.times) : s.c.done ? 'angefangen' : 'offen') + '</span><span>' + (s.none ? 'Keine Häuser bekannt' : ca(s.h)) + (last ? ', zuletzt ' + day(last) : ', noch nie verteilt') + '</span><span class="n" style="font-weight:400;font-size:14px">' + Math.round(s.c.share * 100) + ' %</span><div class="bar"><i style="width:' + s.c.share * 100 + '%"></i></div></button></li>'; }).join('') + '</ul><div class="row">' + (D ? '' : btn('clear', armed === 'clear' ? 'Wirklich leeren?' : 'Straßenliste leeren', 'danger')) + '</div>';
     },
     plans() {
       if (draw) { let m = 0; draw.pts.forEach((p, i) => { if (i) m += C.dist(draw.pts[i - 1], p); }); return '<h2>Route zeichnen: ' + km(m) + ' km</h2><p>Tippe auf der Karte die Straßen entlang, an jeder Ecke und Kurve einmal.</p><label for="pn">Name der Route</label><input type="text" id="pn" maxlength="80" value="' + esc(draw.name) + '"><div class="row" style="margin-top:10px"><button type="button" class="go grow" data-a="psave"' + (draw.pts.length < 2 ? ' disabled' : '') + '>Speichern</button>' + btn('pundo', 'Zurück') + btn('pcancel', 'Abbrechen') + '</div>'; }
@@ -444,7 +450,9 @@
   const A = {
     start: () => begin(), pocket: () => { pocket.hidden = false; }, pause, mode, end: () => { if (!live.pts.length) { if (arm('empty')) endLive().then(render); else say('Noch kein GPS-Punkt. Nochmal tippen zum Abbrechen.', 4000); return; } if (!live.paused) pause(); liveA = C.analyse(live, set.kmh); ending = true; render(); },
     back: () => { ending = false; pause(); }, save: () => finish($('nm').value.trim()), drop: () => { if (arm('drop')) endLive().then(() => { recount(); paint(); render(); }); },
-    clear: () => { if (!arm('clear')) return; for (const k of cells.keys()) { store.del('cell:' + k); touch('cell:' + k, true); } cells.clear(); area = []; save('area', area).catch(() => {}); touch('area'); regroup(); recount(); paint(); render(); },
+    onlyplan: () => { if (!arm('onlyplan')) return; const n = streets.length; area = []; hide = []; save('area', area).catch(() => {}); save('hide', hide).catch(() => {}); touch('area'); touch('hide'); mark.clearLayers(); regroup(); recount(); paint(); render(); say((n - streets.length) + ' Straßen entfernt, ' + streets.length + ' behalten', 4000); },
+    shide: x => { const s = streets.find(s => s.id == x); hide.push([s.name, s.pcs[s.pcs.length >> 1].p]); save('hide', hide).catch(() => {}); touch('hide'); mark.clearLayers(); regroup(); recount(); paint(); render(); say(s.name + ' entfernt', 2500); },
+    clear: () => { if (!arm('clear')) return; for (const k of cells.keys()) { store.del('cell:' + k); touch('cell:' + k, true); } cells.clear(); hide = []; save('hide', hide).catch(() => {}); touch('hide'); area = []; save('area', area).catch(() => {}); touch('area'); regroup(); fillPlans(); recount(); paint(); render(); },
     watch: () => { const p = rem[0] && rem[0].pts; if (p && p.length) map.setView([p[p.length - 1][0], p[p.length - 1][1]], 17); },
     street: x => focusStreet(streets.find(s => s.id == x)), tour: x => { openTour = x; follow = false; paint(); fit(tours.find(t => t.id === x).pts); render(); }, tback: () => { openTour = null; paint(); render(); },
     tdel: x => { if (!arm('tdel' + x)) return; store.del('tour:' + x); touch('tour:' + x, true); tours = tours.filter(t => t.id !== x); openTour = null; rebuild(); render(); },
@@ -502,7 +510,7 @@
       for (const p of D.past) { const t0 = Date.now() - p.days * 864e5, f = new C.Filter(), pts = []; for (const g of D.walk(p.legs, t0)) { const q = f.add(g.lat, g.lng, g.t, g.acc); if (q) pts.push(q); } const e = pts[pts.length - 1][2]; tours.push({ id: 'd' + p.days, name: p.name, start: t0, end: e, dur: e - t0, pts }); }
       const g = n => D.ways.find(w => w.name === n).g; plans.push({ id: 'p1', name: 'Südrunde', since: Date.now() - 6 * 864e5, pts: [...g('Lindenstraße'), ...g('Am Mühlbach').slice(3), ...g('Schulstraße').slice().reverse()] });
     } else {
-      try { await store.open(); for (const [k, v] of await store.all()) { if (k.startsWith('tour:')) tours.push(v); else if (k === 'plans') plans = v; else if (k.startsWith('cell:')) cells.set(v.k, v); else if (k === 'area') area = v; else if (k === 'settings') Object.assign(set, v); else if (k === 'sv') sv = v; else if (k === 'live') old = v; } }
+      try { await store.open(); for (const [k, v] of await store.all()) { if (k.startsWith('tour:')) tours.push(v); else if (k === 'plans') plans = v; else if (k.startsWith('cell:')) cells.set(v.k, v); else if (k === 'area') area = v; else if (k === 'hide') hide = v; else if (k === 'settings') Object.assign(set, v); else if (k === 'sv') sv = v; else if (k === 'live') old = v; } }
       catch (e) { say('Der Speicher ist gesperrt (privates Surfen?). Touren gehen beim Schließen verloren.'); }
       const p = tours[0] && tours[0].pts[0] || area[0] || set.view; if (p) C.setRef(p[0]);
       if (set.view) map.setView([set.view[0], set.view[1]], set.view[2]);
@@ -510,7 +518,7 @@
         const had = !!navigator.serviceWorker.controller; let fresh = false;
         const swap = () => { if (fresh && !live && !draw && !sug && document.activeElement.tagName !== 'INPUT') location.reload(); }; // neue Version laden, aber nie mitten in einer Tour
         navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) { fresh = true; swap(); setInterval(swap, 5000); } });
-        navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') r.update().catch(() => {}); })).catch(() => {});
+        navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && r) r.update().catch(() => {}); })).catch(() => {});
       }
     }
     regroup(); rebuild(); fillPlans(); if (set.code && window.SYNC_URL && !D) connect(set.code);
