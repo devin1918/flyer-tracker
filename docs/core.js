@@ -116,8 +116,38 @@
     const runs = applyFixes(tour.pts, classify(tour.pts, kmh), tour.fixes);
     let giveMs = 0, ms = 0;
     for (const r of runs) { const d = tour.pts[r.b][2] - tour.pts[r.a][2]; ms += d; if (r.give) giveMs += d; }
-    return { runs, giveMs, ms, m: length(tour.pts) };
+    return { runs, giveMs, ms, standMs: standing(tour.pts), m: length(tour.pts) };
   }
+
+  // Zeit, in der man länger als 90 s am selben Fleck stand (Pause, nicht Briefkasten)
+  function standing(pts) {
+    let ms = 0;
+    for (const [s, e] of parts(pts)) for (let i = s; i < e;) { let j = i; while (j < e && dist(pts[i], pts[j + 1]) < 12) j++; const T = pts[j][2] - pts[i][2]; if (T > 9e4) { ms += T; i = j; } else i++; }
+    return ms;
+  }
+
+  // Merkmale eines Abschnitts und wie sicher die Erkennung ist (0.5 = geraten, 1 = von Hand festgelegt)
+  function judge(pts, r, kmh, fixes) {
+    const p = pts.slice(r.a, r.b + 1), s = (p[p.length - 1][2] - p[0][2]) / 1000, m = length(p), thr = kmh || 3.5;
+    let stops = 0, j = 0, busy = false;
+    for (let i = 0; i < p.length; i++) { while (p[i][2] - p[j][2] > 6000) j++; const dt = (p[i][2] - p[j][2]) / 1000, slow = dt >= 3 && dist(p[i], p[j]) / dt < .55; if (slow && !busy) stops++; busy = slow; }
+    const v = s ? m / s * 3.6 : 0, per = m > 20 ? stops / m * 100 : 0, q = Math.min(1, per / 4), mid = (p[0][2] + p[p.length - 1][2]) / 2;
+    const hand = (fixes || []).some(f => mid >= f[0] && mid <= f[1]), d = r.give ? (thr - v) / thr / .35 : (v - thr) / thr / .25;
+    return { stops, v, m, s, hand, conf: hand ? 1 : Math.max(.5, Math.min(.98, .5 + .3 * Math.max(-.5, Math.min(1, d)) + .18 * (r.give ? q : 1 - q))) };
+  }
+
+  // Aus deinen Korrekturen lernen: welche Geschwindigkeitsgrenze passt am besten zu dem, was du selbst festgelegt hast?
+  function learn(tours) {
+    const l = tours.filter(t => t.pts.length > 30 && t.fixes && t.fixes.length).sort((a, b) => b.start - a.start).slice(0, 6), n = l.reduce((s, t) => s + t.fixes.length, 0); if (n < 3) return null;
+    let best = null, all = 0;
+    for (let k = 2; k <= 5; k += .25) {
+      let bad = 0, tot = 0;
+      for (const t of l) for (const r of classify(t.pts, k)) for (let i = r.a; i < r.b; i++) { const d = t.pts[i + 1][2] - t.pts[i][2], m = t.pts[i][2] + d / 2; let g = null; for (const f of t.fixes) if (m >= f[0] && m <= f[1]) g = !!f[2]; if (g === null) continue; tot += d; if (g !== r.give) bad += d; }
+      all = tot; const c = bad + Math.abs(k - 3.5) * 3e4; if (!best || c < best.c) best = { c, k, bad };
+    }
+    return all < 3e5 ? null : { kmh: best.k, ms: all, hit: 1 - best.bad / all, n };
+  }
+  const inPoly = (p, l) => { let c = false; for (let i = 0, j = l.length - 1; i < l.length; j = i++) if ((l[i][0] > p[0]) !== (l[j][0] > p[0]) && p[1] < (l[j][1] - l[i][1]) * (p[0] - l[i][0]) / (l[j][0] - l[i][0]) + l[i][1]) c = !c; return c; };
 
   // Räumlicher Index: welche Tour war wo, verteilend (give) oder nur laufend
   class Index {
@@ -144,6 +174,8 @@
         }
       }
     }
+    // Von Hand bestätigte Straßenstücke zählen wie verteilt
+    mark(id, pcs) { for (const p of pcs) { const k = Math.floor(p.x / CELL) + ',' + Math.floor(p.y / CELL); let c = this.h.get(k); if (!c) this.h.set(k, c = []); c.push([id, p.x, p.y, p.dir[0], p.dir[1], true]); } }
     // dir weglassen = jede Richtung zählt
     at(x, y, dir, reach) {
       reach = reach || REACH;
@@ -213,7 +245,7 @@
   // Häuser [id, lat, lng, straße, hausnummer] der Straße gleichen Namens zuordnen, je Stück rechts (hr) und links (hl) der Linienrichtung
   function assign(streets, houses) {
     const by = new Map(), EST = 15;
-    for (const g of streets) { g.h = 0; g.seen = new Map(); for (const p of g.pcs) p.hr = p.hl = 0; const n = norm(g.name); if (!by.has(n)) by.set(n, []); by.get(n).push(g); }
+    for (const g of streets) { g.h = g.u = 0; g.ty = [0, 0, 0, 0]; g.seen = new Map(); for (const p of g.pcs) { p.hr = p.hl = p.u = 0; p.hs = []; } const n = norm(g.name); if (!by.has(n)) by.set(n, []); by.get(n).push(g); }
     const grid = new Map(), at = (x, y) => Math.floor(x / 60) + ',' + Math.floor(y / 60);
     for (const g of streets) for (const p of g.pcs) { const k = at(p.x, p.y); if (!grid.has(k)) grid.set(k, []); grid.get(k).push([g, p]); }
     for (const h of houses) {
@@ -222,12 +254,12 @@
       if (h[3]) { for (const g of by.get(norm(h[3])) || []) for (const p of g.pcs) look(g, p); }
       else for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const [g, p] of grid.get(at(q[0] + i * 60, q[1] + j * 60)) || []) look(g, p); // ohne Straßenname: nächste Straße
       const nr = h[4].toLowerCase().replace(/\s/g, ''); if (!b) continue; const old = bg.seen.get(nr); if (old && old.some(o => Math.hypot(o[0] - q[0], o[1] - q[1]) < 40)) continue; // Läden im selben Haus nicht doppelt zählen
-      bg.seen.set(nr, (old || []).concat([q])); bg.h++; if (b.dir[1] * (q[0] - b.x) - b.dir[0] * (q[1] - b.y) > 0) b.hr++; else b.hl++;
+      bg.seen.set(nr, (old || []).concat([q])); bg.h++; const un = h[6] || 1; bg.u += un; b.u += un; bg.ty[h[5] || 0]++; b.hs.push([h[1], h[2], h[4], h[5] || 0]); if (b.dir[1] * (q[0] - b.x) - b.dir[0] * (q[1] - b.y) > 0) b.hr++; else b.hl++;
     }
     const known = streets.filter(g => g.h).length >= streets.length * .2; // Gebiet hat Hausnummern in der Karte
     for (const g of streets) {
       delete g.seen; g.est = false; g.none = known && !g.h;
-      if (!known && !g.h) { g.est = true; for (const p of g.pcs) { p.hr = p.hl = p.m / EST / 2; g.h += p.m / EST; } } // ohne Daten: grob ein Haus je 15 m Straße
+      if (!known && !g.h) { g.est = true; for (const p of g.pcs) { p.hr = p.hl = p.m / EST / 2; p.u = p.m / EST; g.h += p.m / EST; g.u += p.m / EST; } } // ohne Daten: grob ein Haus je 15 m Straße
     }
     return known;
   }
@@ -246,6 +278,6 @@
     return out.filter(w => w.o.length > 1).map(w => { const r = Object.assign({}, w, { g: w.o.map(o => o.p) }); delete r.o; return r; });
   }
 
-  const api = { weld, setRef, xy, dist, Filter, length, classify, analyse, Index, pieces, cover, groupStreets, assign, find, REACH };
+  const api = { judge, learn, inPoly, weld, setRef, xy, dist, Filter, length, classify, analyse, Index, pieces, cover, groupStreets, assign, find, REACH };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(typeof self !== 'undefined' ? self : this);

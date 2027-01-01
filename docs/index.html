@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <title>Flyer-Tracker</title>
-<meta name="claude:search" content="Flyer-Tracker: Karten-App für das Verteilen von Flyern. Sie zeichnet den Weg per GPS auf, zeigt erledigte und offene Straßen in Farbe, zählt wie oft jede Straße dran war und speichert Touren mit Kilometern und Minuten. Große Karte mit Bedienfeld darunter.">
+<meta name="claude:search" content="Flyer-Tracker: dunkle Karten-App für das Verteilen von Flyern. Sie zeichnet den Weg per GPS auf, unterscheidet Verteilen vom Rückweg, zeigt Straßen nach Häufigkeit in Farbe, plant die beste Laufroute und führt Historie und Statistik. Große Karte mit Bedienfeld.">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Flyer">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#0f1319">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <link rel="apple-touch-icon" href="icon-192.png">
@@ -16,12 +16,12 @@
 </head>
 <body>
 <main id="map" aria-label="Karte"></main>
-<div id="top"><form id="sf" role="search"><input type="search" id="q" placeholder="Straße suchen" aria-label="Straße suchen" autocomplete="off" enterkeyhint="search" maxlength="120"></form><div id="res" hidden></div><p id="hint" role="status" hidden></p></div>
+<div id="top"><form id="sf" role="search"><input type="search" id="q" placeholder="Straße, Ort oder PLZ suchen" aria-label="Straße suchen" autocomplete="off" enterkeyhint="search" maxlength="120"></form><div id="res" hidden></div><p id="hint" role="status" hidden></p></div>
 <div id="mapbtns"><button id="locate" type="button">Mein Standort</button><button id="load" type="button">Straßen laden</button></div>
 <section id="dock">
   <div id="panel"></div>
   <nav id="nav" aria-label="Bereiche">
-    <button type="button" data-v="track">Tour</button><button type="button" data-v="streets">Straßen</button><button type="button" data-v="plans">Routen</button><button type="button" data-v="tours">Verlauf</button><button type="button" data-v="more">Mehr</button>
+    <button type="button" data-v="dash"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-4H4zM14 8h6V4h-6z"/></svg>Übersicht</button><button type="button" data-v="track"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.500C5 14.800 12 21 12 21zM12 12a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z"/></svg>Tour</button><button type="button" data-v="map" class="wide-only"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 3 7v13l6-2 6 2 6-2V5l-6 2zM9 5v13M15 7v13"/></svg>Karte</button><button type="button" data-v="plans"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 17h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7"/></svg>Routen</button><button type="button" data-v="streets"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4 4 20M17 4l3 16M12 5v3M12 11v3M12 17v3"/></svg>Straßen</button><button type="button" data-v="tours" class="wide-only"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2M4 12a8 8 0 1 0 2.500-5.800L4 8.500M4 4v4.500h4.500"/></svg>Historie</button><button type="button" data-v="stats" class="wide-only"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-7M12 20V5M19 20v-11"/></svg>Statistik</button><button type="button" data-v="more" class="wide-only"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 9.500v-5M9 19.500v-5"/></svg>Einstellungen</button><button type="button" data-v="menu" class="small-only"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/></svg>Mehr</button>
   </nav>
 </section>
 <div id="pocket" hidden><p id="pk1"></p><p id="pk2"></p><button id="unlock" type="button">Zum Entsperren halten</button></div>
@@ -30,6 +30,7 @@
 <script src="core.js"></script>
 <script src="tiles.js"></script>
 <script src="route.js"></script>
+<script src="stats.js"></script>
 <script src="config.js"></script>
 <script src="sync.js"></script>
 <script src="app.js"></script>

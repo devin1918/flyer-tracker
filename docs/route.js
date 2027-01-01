@@ -57,6 +57,7 @@
   function solve(G, req, start, o, cache) {
     const inst = [], on = new Map(), add = (i, give) => { const k = inst.length; inst.push({ i, give }); const e = G.edges[i]; for (const v of [e.u, e.v]) { if (!on.has(v)) on.set(v, []); on.get(v).push(k); } };
     for (const e of req) { add(e.i, true); if (two(e, o.sides)) add(e.i, true); }
+    const end = o.endNode; if (end !== undefined) for (const v of [start, end]) if (!on.has(v)) on.set(v, []);
     // 1. Alle Teile mit dem Start verbinden
     for (;;) {
       const seen = new Set([start]); for (const v of seen) for (const k of on.get(v) || []) { const e = G.edges[inst[k].i]; seen.add(e.u); seen.add(e.v); }
@@ -65,7 +66,7 @@
       for (const i of trace(G, r, r.hit)) add(i, false);
     }
     // 2. Kreuzungen mit ungerader Anzahl Wege möglichst kurz paaren
-    const odd = [...on].filter(([, l]) => l.length % 2).map(([v]) => v), D = v => { if (!cache.has(v)) cache.set(v, dijkstra(G, [v])); return cache.get(v); };
+    const odd = [...on].filter(([v, l]) => (l.length + (end !== undefined && end !== start && (v === start || v === end) ? 1 : 0)) % 2).map(([v]) => v), D = v => { if (!cache.has(v)) cache.set(v, dijkstra(G, [v])); return cache.get(v); };
     const pairs = []; for (let a = 0; a < odd.length; a++) { const d = D(odd[a]).d; for (let b = a + 1; b < odd.length; b++) pairs.push([d[odd[b]], odd[a], odd[b]]); }
     pairs.sort((a, b) => a[0] - b[0]); const used = new Set(), M = [];
     for (const [, a, b] of pairs) if (!used.has(a) && !used.has(b)) { used.add(a); used.add(b); M.push([a, b]); }
@@ -97,7 +98,7 @@
       done[best] = 1; const e = G.edges[inst[best].i], rev = e.u !== t.v;
       stack.push({ v: rev ? e.u : e.v, k: best, rev, h: dirOf(e.pts, rev, true) });
     }
-    out.reverse(); if (!o.loop) while (out.length && !inst[out[out.length - 1].k].give) out.pop();
+    out.reverse(); if (!o.loop && end === undefined) while (out.length && !inst[out[out.length - 1].k].give) out.pop();
     // 4. Abschnitte mit Straßenseite
     const first = new Map(), legs = []; let giveS = 0, hs = 0, walkS = 0, m = 0, walkM = 0;
     for (const s of out) {
@@ -116,7 +117,7 @@
     o = Object.assign({ sides: 'auto', maxS: 0, loop: true, v: GIVE }, o);
     const G = graph(ways), all = G.edges.filter(e => e.name && e.m > 3 && o.need(e)); if (!all.length) return null;
     const nodes = new Set(); for (const e of G.edges) { nodes.add(e.u); nodes.add(e.v); }
-    const start = near(G.nodes, nodes, o.start)[0]; connect(G, all, start);
+    const start = near(G.nodes, nodes, o.start)[0]; const endN = o.end ? near(G.nodes, nodes, o.end)[0] : undefined; connect(G, endN === undefined ? all : all.concat([...G.adj[endN]].slice(0, 1).map(i => G.edges[i])), start); if (endN !== undefined) o.endNode = endN;
     const d = dijkstra(G, [start]).d, cache = new Map(), req = all.sort((a, b) => Math.min(d[a.u], d[a.v]) + a.m / 2 - Math.min(d[b.u], d[b.v]) - b.m / 2);
     const plan = n => solve(G, req.slice(0, n), start, o, cache);
     let r = null, lo = 1, hi = req.length;
@@ -126,6 +127,20 @@
       if (!r) return { tooShort: true, needS: plan(1).s };
     } else { r = plan(req.length); r.n = req.length; }
     r.left = req.length - r.n; r.far = C.dist(G.nodes[start], o.start); return r;
+  }
+
+  // Verteil-Abschnitte in fester Reihenfolge laufen, dazwischen jeweils der kürzeste Weg
+  function arrange(G, gives, start, o) {
+    o = o || {}; const nodes = new Set(); for (const e of G.edges) { nodes.add(e.u); nodes.add(e.v); }
+    const at = p => near(G.nodes, nodes, p)[0], legs = [], flip = { r: 'l', l: 'r' }; let cur = at(start), walkM = 0, m = 0; const first = cur;
+    const go = (d, v) => {
+      if (v === cur) return; if (!isFinite(d.d[v])) { const x = C.dist(G.nodes[cur], G.nodes[v]); legs.push({ name: '', give: false, side: '', m: x, h: 0, air: true, pts: [G.nodes[cur], G.nodes[v]] }); walkM += x; m += x; cur = v; return; }
+      const es = []; for (let w = v; w !== cur && es.length < 1e5;) { const e = G.edges[d.via[w]]; es.push(e); w = e.u === w ? e.v : e.u; } es.reverse();
+      for (const e of es) { const r = e.u !== cur, p = r ? e.pts.slice().reverse() : e.pts, L = legs[legs.length - 1]; if (L && !L.give && !L.air && L.name === e.name) { L.pts.push(...p.slice(1)); L.m += e.m; } else legs.push({ name: e.name, give: false, side: '', m: e.m, h: 0, air: false, pts: p.slice() }); walkM += e.m; m += e.m; cur = r ? e.u : e.v; }
+    };
+    for (const g of gives) { let a = at(g.pts[0]), b = at(g.pts[g.pts.length - 1]), l = Object.assign({}, g); const d = dijkstra(G, [cur]); if (d.d[b] < d.d[a]) { l.pts = g.pts.slice().reverse(); l.side = flip[g.side] || g.side; [a, b] = [b, a]; } go(d, a); legs.push(l); m += l.m; cur = b; }
+    if (o.end) go(dijkstra(G, [cur]), at(o.end)); else if (o.loop) go(dijkstra(G, [cur]), first);
+    return { legs, m, walkM };
   }
 
   // Welcher Abschnitt ist dran: weiter, wenn man am Ende ist und wirklich (fast) die ganze Länge gelaufen ist
@@ -139,6 +154,6 @@
   function shift(pts, x) {
     return pts.map((p, i) => { const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], c = Math.cos(p[0] * Math.PI / 180), dx = (b[1] - a[1]) * c, dy = b[0] - a[0], l = Math.hypot(dx, dy) || 1; return [p[0] - dx / l * x / 111195, p[1] + dy / l * x / 111195 / c]; });
   }
-  const api = { suggest, graph, follow, shift, WALK, GIVE };
+  const api = { suggest, arrange, graph, follow, shift, WALK, GIVE };
   if (typeof module !== 'undefined') module.exports = api; else root.Route = api;
 })(typeof self !== 'undefined' ? self : this);
