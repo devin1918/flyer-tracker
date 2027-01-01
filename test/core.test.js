@@ -38,3 +38,9 @@ test('Pause: Weg dazwischen zählt nicht', () => {
 test('Manuelle Korrektur schlägt Automatik', () => {
   const t = rec([['Gartenstraße', 'l']]); t.fixes = [[0, 2e12, 1]]; assert.equal(cov('Gartenstraße', [t]).times, 1);
 });
+test('Straßensuche: Abkürzung, Umlaute und Wortmitte', () => {
+  const f = q => C.find(streets, q).map(s => s.name);
+  assert.deepEqual(f('garten str.'), ['Gartenstraße']); assert.deepEqual(f('GARTENSTR'), ['Gartenstraße']);
+  assert.deepEqual(f('muehlbach'), ['Am Mühlbach']); assert.deepEqual(f('berg'), ['Bergstraße']);
+  assert.equal(f('strasse').length, 4); assert.deepEqual(f('  '), []); assert.deepEqual(f('xyz'), []);
+});

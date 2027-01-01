@@ -40,7 +40,7 @@
   const map = L.map('map', { preferCanvas: true, zoomControl: false, zoomSnap: D ? 0.1 : 1 }).setView([51.16, 10.45], 6);
   map.attributionControl.setPrefix(false);
   const rs = L.canvas({ padding: .3, tolerance: 8 });
-  const base = L.layerGroup().addTo(map), cov = L.layerGroup().addTo(map), top = L.layerGroup().addTo(map), me = L.layerGroup().addTo(map);
+  const base = L.layerGroup().addTo(map), cov = L.layerGroup().addTo(map), mark = L.layerGroup().addTo(map), top = L.layerGroup().addTo(map), me = L.layerGroup().addTo(map);
   if (D) {
     L.polygon(D.park, { color: '#cfe3bf', fillColor: '#d9ebcb', fillOpacity: 1, weight: 1, interactive: false }).addTo(base);
     L.polyline(D.water, { color: '#a9d2e8', weight: 14, interactive: false }).addTo(base);
@@ -109,7 +109,8 @@
   function regroup() { streets = C.groupStreets(ways); }
   const clean = t => { const o = Object.assign({}, t); delete o._a; delete o.pcs; delete o.c; return o; };
   function fit(pts) { if (pts.length) map.fitBounds(L.latLngBounds(pts.map(p => [p[0], p[1]])), { padding: [40, 40], maxZoom: 18 }); }
-  function focusStreet(s) { view = 'streets'; openTour = null; follow = false; fit(s.pcs.flatMap(p => [p.p, p.q])); render(); say(s.name + ': ' + Math.round(s.c.share * 100) + ' % erledigt, ' + (s.c.times ? s.c.times + '× komplett' : 'noch nicht komplett'), 6000); }
+  function halo(lines) { mark.clearLayers(); for (const l of lines) line(l, { color: '#ffe14d', weight: 20, opacity: .8 }, mark); if (lines.length) mark.eachLayer(l => l.bringToBack()); }
+  function focusStreet(s) { halo(s.ways.map(w => w.g)); view = 'streets'; openTour = null; follow = false; fit(s.pcs.flatMap(p => [p.p, p.q])); render(); say(s.name + ': ' + Math.round(s.c.share * 100) + ' % erledigt, ' + (s.c.times ? s.c.times + '× komplett' : 'noch nicht komplett'), 6000); }
 
   // ---------- GPS-Quelle ----------
   let simT = 0; const now = () => D && live && live.pts.length ? simT : Date.now();
@@ -226,6 +227,41 @@
     } catch (e) { say('Straßen konnten nicht geladen werden: ' + (navigator.onLine ? e.message : 'kein Internet'), 7000); }
     $('load').disabled = false;
   }
+
+  // ---------- Straßensuche ----------
+  let found = []; const res = $('res'), closeSearch = () => { res.hidden = true; $('q').blur(); };
+  function suggest() { // geladene Straßen sofort beim Tippen
+    const q = $('q').value.trim(), hits = C.find(streets, q).slice(0, 6); found = [];
+    if (!q) { res.hidden = true; mark.clearLayers(); return; }
+    res.innerHTML = '<ul>' + hits.map(s => '<li><button type="button" class="item" data-s="' + s.id + '"><b>' + esc(s.name) + '</b><span class="n" style="color:' + col(s.c.times) + '">' + (s.c.times ? times(s.c.times) : Math.round(s.c.share * 100) + ' %') + '</span></button></li>').join('') + '</ul>' + (D ? (hits.length ? '' : '<p>Keine Straße mit diesem Namen. Die Online-Suche geht nur in der App.</p>') : '<button type="button" class="item" data-online="1"><b>Online nach „' + esc(q) + '“ suchen</b></button>');
+    res.hidden = false; res.scrollTop = 0;
+  }
+  async function searchOnline() {
+    const q = $('q').value.trim(); if (!q) return;
+    res.hidden = false; res.innerHTML = '<p>Suche …</p>';
+    try {
+      const b = map.getBounds(), u = new URLSearchParams({ q: q, format: 'jsonv2', limit: '6', 'accept-language': 'de', addressdetails: '1' });
+      if (map.getZoom() > 9) u.set('viewbox', [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].map(x => x.toFixed(4)).join(',')); // Treffer in der Nähe zuerst
+      const r = await fetch('https://nominatim.openstreetmap.org/search?' + u, { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error('Fehler ' + r.status);
+      const list = await r.json(); if ($('q').value.trim() !== q) return;
+      const seen = new Set(); found = [];
+      for (const x of list) { const a = x.address || {}, ort = [a.postcode, a.city || a.town || a.village || a.municipality].filter(Boolean).join(' '), name = x.name || a.road || x.display_name.split(',')[0], sub = [a.suburb || a.city_district, ort].filter(Boolean).join(', ') || x.display_name; if (!seen.has(name + sub)) { seen.add(name + sub); found.push({ name, sub, bb: x.boundingbox.map(Number), road: x.category === 'highway' }); } }
+      res.innerHTML = found.length ? '<ul>' + found.map((f, i) => '<li><button type="button" class="item" data-f="' + i + '"><b>' + esc(f.name) + '</b><span></span><span>' + esc(f.sub) + '</span></button></li>').join('') + '</ul><p class="mute">Suche: © OpenStreetMap</p>' : '<p>Nichts gefunden. Versuch es mit dem Ort dazu, zum Beispiel „Gartenstraße Leipzig“.</p>';
+    } catch (e) { res.innerHTML = '<p>' + (navigator.onLine ? 'Die Suche antwortet gerade nicht. Versuch es gleich nochmal.' : 'Kein Internet: Es werden nur geladene Straßen gefunden.') + '</p>'; }
+  }
+  $('q').addEventListener('input', suggest); $('q').addEventListener('focus', suggest);
+  $('q').addEventListener('keydown', e => { if (e.key === 'Escape') closeSearch(); });
+  $('sf').addEventListener('submit', e => { e.preventDefault(); const h = C.find(streets, $('q').value); if (D || h.length === 1) { if (h.length) { closeSearch(); focusStreet(h[0]); } } else searchOnline(); });
+  res.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.online) { searchOnline(); return; }
+    closeSearch();
+    if (b.dataset.s) { focusStreet(streets.find(s => s.id == b.dataset.s)); return; }
+    const f = found[b.dataset.f]; follow = false; mark.clearLayers();
+    map.fitBounds([[f.bb[0], f.bb[2]], [f.bb[1], f.bb[3]]], { padding: [40, 40], maxZoom: 17 });
+    say(f.road ? f.name + ': Tippe auf „Straßen laden“, um sie in deine Liste zu holen.' : f.name, 7000);
+  });
+  map.on('click dragstart', () => { if (!res.hidden) closeSearch(); });
 
   // ---------- Sicherung ----------
   async function exportAll() {

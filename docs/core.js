@@ -189,6 +189,13 @@
     return { total, done, share: total ? done / total : 0, times, seen };
   }
 
+  // Schreibweisen angleichen: "Garten Str." = "Gartenstraße", "Mühlbach" = "Muehlbach"
+  const norm = s => s.toLowerCase().replace(/ß/g, 'ss').replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/str(\.|(?=\s|$))/g, 'strasse').replace(/[^a-z0-9]/g, '');
+  function find(list, q) {
+    const n = norm(q); if (!n) return [];
+    return list.map(s => ({ s, i: norm(s.name).indexOf(n) })).filter(r => r.i >= 0).sort((a, b) => (a.i > 0) - (b.i > 0) || a.s.name.localeCompare(b.s.name, 'de')).map(r => r.s);
+  }
+
   // Straßenstücke gleichen Namens zusammenfassen, aber nicht über Ortsgrenzen hinweg
   function groupStreets(ways) {
     const gs = [];
@@ -203,6 +210,6 @@
     return gs.filter(g => g.pcs.length);
   }
 
-  const api = { setRef, xy, dist, Filter, length, classify, analyse, Index, pieces, cover, groupStreets, REACH };
+  const api = { setRef, xy, dist, Filter, length, classify, analyse, Index, pieces, cover, groupStreets, find, REACH };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(typeof self !== 'undefined' ? self : this);
