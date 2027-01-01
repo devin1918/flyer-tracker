@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "test": "node --test test/core.test.js"
+    "test": "node --test"
   },
   "dependencies": {
     "@capacitor-community/background-geolocation": "^2.0.1",

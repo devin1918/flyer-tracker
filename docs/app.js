@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const C = window.Core, D = window.Demo, $ = id => document.getElementById(id);
+  const R = window.Route, C = window.Core, D = window.Demo, $ = id => document.getElementById(id);
   const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
   const native = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
   const iosTab = !native && !D && /iP(hone|ad|od)/.test(navigator.userAgent) && !navigator.standalone;
@@ -31,7 +31,8 @@
   let tours = [], plans = [], ways = [], streets = [];
   let set = { kmh: 3.5, since: 0, tracks: true, view: null };
   let index = new C.Index(), ids = null, liveIx = new C.Index();
-  let view = 'track', openTour = null, draw = null, filter = 'all', ending = false, armed = null, follow = true;
+  let view = 'track', openTour = null, openPlan = null, draw = null, filter = 'all', ending = false, armed = null, follow = true;
+  let sug = null, sync = null, sv = {}, syncMsg = '', syncOk = false, rem = [], remIx = new C.Index(), fixT = 0;
   let live = null, flt = null, stopSrc = null, liveA = null, lastFix = null, gpsErr = '';
 
   let hintT; function say(t, ms) { const h = $('hint'); clearTimeout(hintT); h.textContent = t; h.hidden = !t; if (ms) hintT = setTimeout(() => h.hidden = true, ms); }
@@ -78,23 +79,36 @@
       if (cur.length) line(cur, { color: col(n0), weight: 3 }, cov);
     }
   }
-  const planIds = p => new Set([...tours.filter(t => t.start >= p.since).map(t => t.id), ...(live && live.start >= p.since ? ['live'] : [])]);
+  const planIds = p => new Set([...tours.filter(t => t.start >= p.since).map(t => t.id), ...(live && live.start >= p.since ? ['live'] : []), ...rem.filter(r => r.head.start >= p.since).map(r => r.dev)]);
   function recount() {
     const from = set.since ? now() - set.since * 864e5 : 0;
-    ids = set.since ? new Set([...tours.filter(t => t.start >= from).map(t => t.id), 'live']) : null;
-    for (const s of streets) s.c = C.cover(s.pcs, [index, liveIx], ids);
-    for (const p of plans) { p.pcs = p.pcs || C.pieces(p.pts); p.c = C.cover(p.pcs, [index, liveIx], planIds(p), 24); }
+    ids = set.since ? new Set([...tours.filter(t => t.start >= from).map(t => t.id), 'live', ...rem.map(r => r.dev)]) : null;
+    for (const s of streets) s.c = C.cover(s.pcs, [index, liveIx, remIx], ids);
+    for (const p of plans) { p.pcs = p.pcs || (p.lines || [p.pts]).flatMap(C.pieces); p.c = C.cover(p.pcs, [index, liveIx, remIx], planIds(p), 24); }
   }
   function paint() {
     cov.clearLayers();
     if (openTour) { const t = tours.find(t => t.id === openTour); if (t) { const a = an(t); for (const r of a.runs) line(t.pts.slice(r.a, r.b + 1), r.give ? { color: COL[1], weight: 5 } : { color: '#6d727d', weight: 3, dashArray: '2 7' }, cov); return paintTop(); } }
-    if (view === 'plans' && plans.length) for (const p of plans) drawPieces(p.pcs, cov, 8);
+    if (view === 'plans' && (plans.length || sug)) { if (sug) { if (sug.res) drawRoute(sug.res.legs, cov); } else for (const p of plans) if (!openPlan || p.id === openPlan) { drawPieces(p.pcs, cov, 8); if (p.legs && p.id === openPlan) drawRoute(p.legs, cov); } }
     else for (const s of streets) drawPieces(s.pcs, cov, 8, () => focusStreet(s));
     if (set.tracks && view !== 'plans') for (const t of tours) if (!ids || ids.has(t.id)) trackPieces(t, an(t));
     paintTop();
   }
+  // Routenvorschlag: durchgezogen = verteilen (auf der passenden Straßenseite), gepunktet = Leerweg, Zahlen = Reihenfolge
+  function drawRoute(legs, g, from) {
+    let n = 0; const num = legs.filter(l => l.give).length < 90;
+    legs.forEach((l, i) => {
+      const pts = l.side === 'r' ? R.shift(l.pts, 5) : l.side === 'l' ? R.shift(l.pts, -5) : l.pts; if (l.give) n++; if (i < (from || 0)) return;
+      line(pts, l.give ? { color: '#15171c', weight: 3 } : { color: '#15171c', weight: 3, dashArray: '1 8', opacity: .7 }, g);
+      if (!num || l.m < 25) return;
+      const k = Math.max(1, Math.floor(pts.length / 2)), a = pts[k - 1], b = pts[k], w = Math.atan2(-(b[0] - a[0]), (b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180)) * 180 / Math.PI;
+      L.marker([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], { interactive: false, keyboard: false, icon: L.divIcon({ className: 'step', iconSize: [30, 18], html: (l.give ? n : '') + '<i style="transform:rotate(' + Math.round(w) + 'deg)"></i>' }) }).addTo(g);
+    });
+  }
   function paintTop() {
     top.clearLayers();
+    for (const r of rem) { for (const q of r.runs) line(r.pts.slice(q.a, q.b + 1), { color: '#1f5fd6', weight: q.give ? 5 : 3, dashArray: q.give ? null : '1 7' }, top); const p = r.pts[r.pts.length - 1]; if (p) L.circleMarker([p[0], p[1]], { renderer: rs, radius: 10, color: '#fff', weight: 3, fillColor: '#1f5fd6', fillOpacity: 1, interactive: false }).addTo(top); }
+    const np = live && plans.find(p => p.id === live.plan); if (np && np.legs && view === 'track') { const l = np.legs[live.nav.i]; if (l) line(l.pts, { color: '#ffe14d', weight: 16, opacity: .75 }, top); drawRoute(np.legs, top, live.nav.i); }
     if (live && liveA) for (const r of liveA.runs) line(live.pts.slice(r.a, r.b + 1), r.give ? { color: '#15171c', weight: 4 } : { color: '#15171c', weight: 3, dashArray: '1 7' }, top);
     if (draw) { if (draw.pts.length > 1) line(draw.pts, { color: '#15171c', weight: 5 }, top); for (const p of draw.pts) L.circleMarker(p, { renderer: rs, radius: 6, color: '#15171c', weight: 2, fillColor: '#ffe14d', fillOpacity: 1, interactive: false }).addTo(top); }
   }
@@ -106,7 +120,7 @@
   }
   const an = t => t._a || (t._a = C.analyse(t, set.kmh));
   function rebuild() { index = new C.Index(); for (const t of tours) { if (t.pts.length) index.add(t.id, t.pts, an(t).runs); } recount(); paint(); }
-  function regroup() { streets = C.groupStreets(ways); }
+  function regroup() { streets = C.groupStreets(ways.filter(w => w.name)); }
   const clean = t => { const o = Object.assign({}, t); delete o._a; delete o.pcs; delete o.c; return o; };
   function fit(pts) { if (pts.length) map.fitBounds(L.latLngBounds(pts.map(p => [p[0], p[1]])), { padding: [40, 40], maxZoom: 18 }); }
   function halo(lines) { mark.clearLayers(); for (const l of lines) line(l, { color: '#ffe14d', weight: 20, opacity: .8 }, mark); if (lines.length) mark.eachLayer(l => l.bringToBack()); }
@@ -153,16 +167,16 @@
     if (!live || live.paused) return;
     gpsErr = ''; C.setRef(g.lat); lastFix = { p: [g.lat, g.lng], acc: g.acc };
     const p = flt.add(g.lat, g.lng, g.t, g.acc);
-    if (p) { if (!live.pts.length) map.setView([p[0], p[1]], D ? map.getZoom() : 18); live.pts.push(p); lastFix.p = [p[0], p[1]]; if (live.mode !== 'auto') { const f = live.fixes[live.fixes.length - 1]; if (f && f.open) f[1] = p[2]; } }
+    if (p) { if (!live.pts.length) map.setView([p[0], p[1]], D ? map.getZoom() : 18); live.pts.push(p); lastFix.p = [p[0], p[1]]; const np = plans.find(x => x.id === live.plan); if (np && np.legs && R.follow(live.nav, np.legs, p)) paintTop(); if (live.mode !== 'auto') { const f = live.fixes[live.fixes.length - 1]; if (f && f.open) f[1] = p[2]; } }
   }
   function onErr(m) { gpsErr = m === 'denied' ? 'Standort ist nicht erlaubt. Erlaube ihn in den Einstellungen deines Handys für diese App.' : m; render(); }
-  async function begin(resume) {
+  async function begin(resume, plan) {
     openTour = null; view = 'track'; follow = true; ending = false; lastA = lastS = 0;
-    if (!resume) live = { id: 'live', start: Date.now(), paused: false, pausedMs: 0, mode: 'auto', fixes: [], pts: [] };
+    if (!resume) live = { id: 'live', start: Date.now(), paused: false, pausedMs: 0, mode: 'auto', fixes: [], pts: [], plan: plan || null, nav: { i: 0, m: 0, p: null } };
     flt = new C.Filter(live.pts[live.pts.length - 1]); liveA = C.analyse(live, set.kmh); render(); await saveLive(); wake();
     try { stopSrc = await source(onPos, onErr); } catch (e) { onErr('GPS konnte nicht starten: ' + (e.message || e)); }
   }
-  let lastA = 0, lastS = 0;
+  let lastA = 0, lastS = 0, lastL = 0;
   setInterval(() => {
     if (!live) return;
     const t = Date.now();
@@ -171,6 +185,7 @@
       recount(); if (!ending) { if (document.visibilityState === 'visible') paint(); }
     }
     if (t - lastS > 5000) { lastS = t; saveLive(); }
+    if (sync && !D && t - lastL > 3000 && liveA) { lastL = t; sync.sendLive(live.pts, { start: live.start, t, m: liveA.m, ms: elapsed(), giveMs: liveA.giveMs, paused: live.paused, fixes: live.fixes.map(f => [f[0], f[1], f[2]]), kmh: set.kmh }); }
     paintMe(); if (view === 'track' && !ending) tick();
   }, 250);
   const elapsed = () => live.paused ? live.pauseAt - live.start - live.pausedMs : now() - live.start - live.pausedMs;
@@ -187,11 +202,18 @@
   function tick() {
     if (!$('t-time')) return;
     $('t-time').textContent = clock(elapsed()); $('t-km').textContent = km(liveA.m); $('t-give').textContent = min(liveA.giveMs);
+    tickNav();
     const give = live.mode === 'auto' ? (liveA.runs.length ? liveA.runs[liveA.runs.length - 1].give : false) : live.mode === 'give', n = here(give);
     $('state').className = 'state' + (give && !live.paused ? '' : ' walk');
     $('st1').textContent = gpsErr || (live.paused ? 'Pausiert' : !live.pts.length ? (lastFix && lastFix.acc > 35 ? 'GPS noch zu ungenau (' + Math.round(lastFix.acc) + ' m)' : 'Warte auf GPS-Signal') : give ? 'Du verteilst' : 'Du läufst nur, zählt nicht');
     $('pk1').textContent = $('st1').textContent; $('pk2').textContent = km(liveA.m) + ' km · ' + clock(elapsed());
     $('st2').textContent = gpsErr || !live.pts.length ? '' : (n ? 'Hier schon ' + n + '× verteilt' : 'Hier noch nie verteilt') + ' · GPS ±' + Math.round(lastFix ? lastFix.acc : 0) + ' m';
+  }
+  const SIDE = { z: 'beide Seiten im Zickzack', r: 'rechte Seite', l: 'linke Seite', e: 'eine Seite' };
+  const legText = l => l.give ? esc(l.name) + ', ' + (l.back ? 'hin die eine Seite, zurück die andere' : SIDE[l.side]) : l.air ? 'Zur nächsten Straße, hier fehlt der Weg in der Karte' : l.name ? 'Ohne Verteilen über ' + esc(l.name) : 'Ohne Verteilen weiter';
+  function tickNav() {
+    const np = plans.find(p => p.id === live.plan), b = $('nav1'); if (!b || !np || !np.legs) return; const l = np.legs[live.nav.i], n = np.legs[live.nav.i + 1];
+    b.innerHTML = l ? '<b>' + legText(l) + '</b><span>noch ' + Math.max(0, Math.round((l.m - live.nav.m) / 10) * 10) + ' m' + (n ? ', danach ' + legText(n) : ', dann fertig') + '</span>' : '<b>Route geschafft</b>';
   }
   function streetsOf(t) { // welche Straßen wurden in dieser Tour verteilt
     const ix = new C.Index(); ix.add('x', t.pts, C.analyse(t, set.kmh).runs);
@@ -200,30 +222,29 @@
   async function finish(name) {
     const t = { id: 't' + Date.now(), name: name || 'Tour', start: live.start, end: live.start + elapsed() + live.pausedMs, dur: elapsed(), fixes: live.fixes.map(f => [f[0], f[1], f[2]]), pts: live.pts };
     try { await save('tour:' + t.id, t); } catch (e) { return; } // Aufzeichnung bleibt erhalten, wenn das Speichern scheitert
-    tours.push(t); await endLive(); openTour = t.id; view = 'tours'; rebuild(); fit(t.pts); render(); say('Tour gespeichert', 3000);
+    tours.push(t); touch('tour:' + t.id); await endLive(); openTour = t.id; view = 'tours'; rebuild(); fit(t.pts); render(); say('Tour gespeichert', 3000);
   }
-  async function endLive() { if (stopSrc) try { await stopSrc(); } catch (e) { /* schon beendet */ } stopSrc = null; if (lock) lock.release().catch(() => {}); lock = null; live = null; liveA = null; lastFix = null; ending = false; liveIx = new C.Index(); me.clearLayers(); await store.del('live').catch(() => {}); }
+  async function endLive() { if (stopSrc) try { await stopSrc(); } catch (e) { /* schon beendet */ } stopSrc = null; if (lock) lock.release().catch(() => {}); lock = null; if (sync && live) sync.endLive(); live = null; liveA = null; lastFix = null; ending = false; liveIx = new C.Index(); me.clearLayers(); await store.del('live').catch(() => {}); }
 
   // ---------- Straßen von OpenStreetMap ----------
+  const ROAD = /^(residential|living_street|unclassified|tertiary|secondary|primary|pedestrian)$/;
   async function loadStreets() {
     if (map.getZoom() < 14) { say('Zoom näher heran, damit nur dein Gebiet geladen wird.', 5000); return; }
     const b = map.getBounds(), box = [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map(x => x.toFixed(5)).join(',');
     say('Straßen werden geladen …'); $('load').disabled = true;
     try {
-      const q = '[out:json][timeout:25];way["highway"~"^(residential|living_street|unclassified|tertiary|secondary|primary|pedestrian)$"]["name"](' + box + ');out geom;';
-      let data = null, err = null;
-      for (const host of ['overpass-api.de', 'overpass.private.coffee']) { // zweiter Server, falls der erste überlastet ist
-        try {
-          const r = await fetch('https://' + host + '/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: q }), signal: AbortSignal.timeout(30000) });
-          if (!r.ok) throw new Error('Server überlastet, versuch es in einer Minute nochmal (' + r.status + ')');
-          data = await r.json(); break;
-        } catch (e) { err = e; }
-      }
-      if (!data) throw err;
-      const els = data.elements.filter(e => e.geometry), by = new Map(ways.map(w => [w.id, w]));
-      for (const e of els) by.set(e.id, { id: e.id, name: e.tags.name, g: e.geometry.map(p => [p.lat, p.lon]) });
+      const q = '[out:json][timeout:25];(way["highway"~"^(residential|living_street|unclassified|tertiary|secondary|primary|pedestrian)$"](' + box + ');way["highway"~"^(footway|path|steps|track)$"]["footway"!~"sidewalk|crossing"]["access"!~"private|no"](' + box + '););out tags geom;';
+      // Die Server sind Spenden-Projekte und oft überlastet: nacheinander zuschalten, die erste gute Antwort zählt
+      const ask = async (host, wait) => {
+        await new Promise(r => setTimeout(r, wait)); if (ask.ok) throw new Error('nicht nötig');
+        const r = await fetch('https://' + host + '/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: q }), signal: AbortSignal.timeout(35000) });
+        if (!r.ok) throw new Error(host + ' ' + r.status); const d = await r.json(); if (d.remark && !d.elements.length) throw new Error(host + ' überlastet'); ask.ok = true; return d;
+      };
+      const data = await Promise.any([ask('overpass.private.coffee', 0), ask('overpass.kumi.systems', 5000), ask('overpass-api.de', 10000)]).catch(() => { throw new Error('alle Server sind gerade überlastet. Versuch es in ein paar Minuten nochmal oder mit einem kleineren Ausschnitt'); });
+      const els = data.elements.filter(e => e.geometry && e.geometry.length > 1), by = new Map(ways.map(w => [w.id, w]));
+      for (const e of els) { const t = e.tags || {}, w = { id: e.id, name: ROAD.test(t.highway) && t.name || '', hw: t.highway, g: e.geometry.map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)]) }; if (t.oneway === 'yes' && /^(primary|secondary|tertiary)$/.test(t.highway)) w.o = 1; by.set(e.id, w); }
       if (els.length) C.setRef(els[0].geometry[0].lat);
-      ways = [...by.values()]; await save('ways', ways); regroup(); recount(); paint(); view = 'streets'; render(); say(els.length ? streets.length + ' Straßen in deiner Liste' : 'Hier wurden keine Straßen gefunden.', 4000);
+      ways = [...by.values()]; await save('ways', ways); touch('ways'); regroup(); recount(); paint(); view = 'streets'; render(); say(els.length ? streets.length + ' Straßen in deiner Liste' : 'Hier wurden keine Straßen gefunden.', 4000);
     } catch (e) { say('Straßen konnten nicht geladen werden: ' + (navigator.onLine ? e.message : 'kein Internet'), 7000); }
     $('load').disabled = false;
   }
@@ -263,9 +284,66 @@
   });
   map.on('click dragstart', () => { if (!res.hidden) closeSearch(); });
 
+  // ---------- Beste Route ----------
+  function pace() { // dein eigenes Verteiltempo aus den gespeicherten Touren
+    let m = 0, ms = 0; for (const t of tours) for (const r of an(t).runs) if (r.give) { m += C.length(t.pts.slice(r.a, r.b + 1)); ms += t.pts[r.b][2] - t.pts[r.a][2]; }
+    return ms > 12e5 ? Math.min(1.1, Math.max(.25, m / ms * 1000)) : R.GIVE;
+  }
+  async function calc() {
+    if (!streets.length) { say('Lade zuerst die Straßen für dein Gebiet.', 5000); return; }
+    let c = map.getCenter(), start = [c.lat, c.lng]; const b = map.getBounds(), my = sug;
+    if (!D && my.from === 'me') {
+      say('Suche deinen Standort …');
+      const p = lastFix && live ? lastFix.p : await new Promise(ok => { let stop = null, done = false; const end = x => { if (done) return; done = true; clearTimeout(t); if (stop) stop(); ok(x); }, t = setTimeout(() => end(null), 12000); source(g => end([g.lat, g.lng]), () => end(null)).then(s => { stop = s; if (done) s(); }).catch(() => end(null)); });
+      if (p && b.pad(1).contains(p)) start = p; else { say(p ? 'Du bist weit weg vom Gebiet. Start ist die Kartenmitte.' : 'Kein Standort. Start ist die Kartenmitte.', 5000); my.from = 'map'; }
+    }
+    if (sug !== my) return; if (my.from !== 'map') say('');
+    const need = e => { const m = e.pts[e.pts.length >> 1], p = C.pieces(e.pts); return (b.contains(m) || b.contains(e.pts[0]) && b.contains(e.pts[e.pts.length - 1])) && p.length > 0 && C.cover(p, [index, liveIx, remIx], ids).share < .7; };
+    const near = b.pad(.3), r = R.suggest(ways.filter(w => w.g.some(p => near.contains(p))), { start, need, sides: my.sides, maxS: my.h * 3600, loop: my.loop, v: pace() });
+    if (!r) { say('Auf diesem Kartenausschnitt ist nichts mehr offen.', 6000); return; }
+    if (r.tooShort) { say('In dieser Zeit schaffst du nicht einmal die nächste Straße. Wähl mehr Zeit.', 6000); return; }
+    my.res = r; follow = false; fit(r.legs.flatMap(l => l.pts)); paint(); render();
+  }
+  function keepSug() {
+    const r = sug.res, q = l => l.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]), p = { id: 'p' + Date.now(), name: 'Vorschlag ' + r.streets.slice(0, 2).join(', '), since: now(), pts: q(r.legs.flatMap(l => l.pts)), lines: r.lines.map(q), legs: r.legs.map(l => ({ name: l.name, give: l.give, side: l.side, back: l.back, m: Math.round(l.m), air: l.air, pts: q(l.pts) })) };
+    plans.push(p); sug = null; openPlan = p.id; touch('plan:' + p.id); keepPlans(); say('Route gespeichert. Tippe auf „Losgehen“.', 5000);
+  }
+
+  // ---------- Live-Abgleich ----------
+  function touch(k, gone) { const v = Math.max(Date.now(), Math.abs(sv[k] || 0) + 1); sv[k] = gone ? -v : v; store.set('sv', sv).catch(() => {}); if (sync) sync.reconcile(); }
+  async function connect(code, fresh) {
+    try {
+      let dev = null; try { dev = localStorage.getItem('geraet'); if (!dev) localStorage.setItem('geraet', dev = 'g' + Math.random().toString(36).slice(2, 10)); } catch (e) { dev = 'g' + Math.random().toString(36).slice(2, 10); }
+      for (const t of tours) sv['tour:' + t.id] = sv['tour:' + t.id] || 1; for (const p of plans) sv['plan:' + p.id] = sv['plan:' + p.id] || 1; if (ways.length) sv.ways = sv.ways || 1;
+      const note = (k, v) => { sv[k] = v; return store.set('sv', sv); }, again = () => { clearTimeout(fixT); fixT = setTimeout(() => { regroup(); rebuild(); if (!ending && !draw && !sug && document.activeElement.tagName !== 'INPUT') render(); }, 250); };
+      const s = new window.Sync({
+        url: window.SYNC_URL, code, device: dev, versions: sv,
+        get: k => k === 'ways' ? ways : k.startsWith('tour:') ? (x => x && clean(x))(tours.find(t => 'tour:' + t.id === k)) : (x => x && clean(x))(plans.find(p => 'plan:' + p.id === k)),
+        put: async (k, v, ver) => {
+          if (k === 'ways') { const by = new Map(v.map(w => [w.id, w])), n = by.size; for (const w of ways) if (!by.has(w.id)) by.set(w.id, w); ways = [...by.values()]; if (ways.length) C.setRef(ways[0].g[0][0]); await save('ways', ways); await note(k, ver); if (ways.length > n) touch('ways'); }
+          else if (k.startsWith('tour:')) { if (v.pts[0]) C.setRef(v.pts[0][0]); tours = tours.filter(t => t.id !== v.id).concat(v); await save(k, v); await note(k, ver); }
+          else if (k.startsWith('plan:')) { plans = plans.filter(p => p.id !== v.id).concat(v); await save('plans', plans.map(clean)); await note(k, ver); }
+          again();
+        },
+        del: async (k, ver) => { if (k.startsWith('tour:')) { tours = tours.filter(t => 'tour:' + t.id !== k); await store.del(k); if (openTour && 'tour:' + openTour === k) openTour = null; } else { plans = plans.filter(p => 'plan:' + p.id !== k); await save('plans', plans.map(clean)); } await note(k, ver); again(); },
+        live: list => {
+          const had = rem.length; rem = list.filter(r => Date.now() - r.head.t < 432e5).map(r => Object.assign(r, { runs: r.pts.length ? C.analyse({ pts: r.pts, fixes: r.head.fixes }, r.head.kmh).runs : [] }));
+          remIx = new C.Index(); for (const r of rem) if (r.pts.length) { C.setRef(r.pts[0][0]); remIx.add(r.dev, r.pts, r.runs); }
+          recount(); paint(); if (!live && !had && rem.length) { view = 'track'; A.watch(); } if (view === 'track' && !live) render();
+        },
+        status: (t, ok) => { syncMsg = t; syncOk = ok; const e = $('sy'); if (e) e.textContent = t; }
+      });
+      if (native) { const H = window.Capacitor.registerPlugin('CapacitorHttp'); s.http = q => document.visibilityState === 'hidden' ? H.request(q) : fetch(q.url, { method: q.method, body: q.data, signal: AbortSignal.timeout(20000) }).then(async r => ({ status: r.status, data: await r.json() })); }
+      await s.init();
+      if (fresh) await s.create(); else if (fresh === false && !await s.exists()) { say('Diesen Code gibt es nicht. Prüf, ob du dich vertippt hast.', 6000); return; }
+      if (sync) sync.stop(); sync = s; syncMsg = 'Verbinde …'; set.code = code.toUpperCase(); await save('settings', set); s.start(); if (fresh !== undefined) { say(fresh ? 'Code erstellt' : 'Geräte verbunden', 3000); render(); }
+    } catch (e) { if (fresh === undefined) { setTimeout(() => connect(code), 15000); } else say('Verbinden hat nicht geklappt: ' + (navigator.onLine ? e.message : 'kein Internet'), 7000); }
+  }
+  document.addEventListener('visibilitychange', () => { if (sync && document.visibilityState === 'visible') sync.listen(); });
+
   // ---------- Sicherung ----------
   async function exportAll() {
-    const txt = JSON.stringify({ app: 'flyer-tracker', v: 1, tours: tours.map(clean), plans: plans.map(clean), ways, set }), name = 'flyer-tracker-' + new Date().toLocaleDateString('sv') + '.json';
+    const txt = JSON.stringify({ app: 'flyer-tracker', v: 2, tours: tours.map(clean), plans: plans.map(clean), ways, set }), name = 'flyer-tracker-' + new Date().toLocaleDateString('sv') + '.json';
     try {
       if (native) await window.Capacitor.registerPlugin('Backup').share({ name, data: txt });
       else if (/iP(hone|ad|od)/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [new File([txt], name, { type: 'application/json' })] })) await navigator.share({ files: [new File([txt], name, { type: 'application/json' })] });
@@ -277,7 +355,7 @@
       const d = JSON.parse(await f.text()); if (d.app !== 'flyer-tracker' || !Array.isArray(d.tours)) throw new Error('Das ist keine Sicherung dieser App');
       const mer = (a, b) => [...new Map([...a, ...(b || [])].map(x => [x.id, x])).values()];
       tours = mer(tours, d.tours); plans = mer(plans, d.plans); ways = mer(ways, d.ways);
-      for (const t of d.tours) await save('tour:' + t.id, clean(t)); await save('plans', plans.map(clean)); await save('ways', ways);
+      for (const t of d.tours) { await save('tour:' + t.id, clean(t)); touch('tour:' + t.id); } for (const p of d.plans || []) touch('plan:' + p.id); if (d.ways) touch('ways'); await save('plans', plans.map(clean)); await save('ways', ways);
       const p = tours[0] && tours[0].pts[0] || ways[0] && ways[0].g[0]; if (p) C.setRef(p[0]);
       regroup(); rebuild(); render(); say('Sicherung eingelesen', 3000);
     } catch (e) { say('Einlesen fehlgeschlagen: ' + e.message, 6000); }
@@ -288,12 +366,14 @@
   const btn = (a, t, c, x) => '<button type="button" class="' + (c || '') + '" data-a="' + a + '"' + (x !== undefined ? ' data-x="' + esc(x) + '"' : '') + '>' + t + '</button>';
   const del = (a, x) => btn(a, armed === a + x ? 'Wirklich löschen?' : 'Löschen', 'danger', x);
   const stats = l => '<dl class="stats">' + l.map(([a, b, i]) => '<div><dt>' + b + '</dt><dd' + (i ? ' id="' + i + '"' : '') + '>' + a + '</dd></div>').join('') + '</dl>';
+  const legList = l => '<ol class="legs">' + l.map(x => '<li' + (x.give ? '' : ' class="mute"') + '>' + legText(x) + ', ' + Math.round(x.m / 10) * 10 + ' m</li>').join('') + '</ol>';
   const V = {
     track() {
+      const r = rem[0], far = r && !live ? '<div class="state"><span>' + (r.head.paused ? 'Anderes Gerät: pausiert' : 'Live vom anderen Gerät') + '</span><span>' + (Date.now() - r.head.t > 60000 ? 'zuletzt vor ' + min(Date.now() - r.head.t) : r.runs.length && r.runs[r.runs.length - 1].give ? 'verteilt gerade' : 'läuft nur') + '</span></div>' + stats([[km(r.head.m), 'Kilometer'], [min(r.head.ms), 'Zeit'], [min(r.head.giveMs), 'davon verteilt']]) + btn('watch', 'Auf der Karte zeigen') + '<div style="height:14px"></div>' : '';
       if (ending) { const st = streetsOf(live), a = liveA; return '<h2>Tour beenden</h2>' + stats([[km(a.m), 'Kilometer'], [min(elapsed()), 'Gesamtzeit'], [min(a.giveMs), 'davon verteilt']]) + (st.length ? '<p>Verteilt: ' + st.map(s => esc(s.name) + ' ' + Math.round(s.sh * 100) + ' %').join(', ') + '</p>' : '') + '<label for="nm">Name der Tour</label><input type="text" id="nm" maxlength="80" value="' + esc(st.length ? st.slice(0, 2).map(s => s.name).join(' und ') : 'Tour ' + day(live.start)) + '"><div class="row" style="margin-top:10px">' + btn('save', 'Speichern', 'go grow') + btn('back', 'Weiterlaufen') + btn('drop', armed === 'drop' ? 'Wirklich verwerfen?' : 'Verwerfen', 'danger') + '</div>'; }
-      if (live) return '<div id="state" class="state"><span id="st1"></span><span id="st2"></span></div>' + stats([['', 'Kilometer', 't-km'], ['', 'Zeit', 't-time'], ['', 'davon verteilt', 't-give']]) + '<div class="seg">' + [['auto', 'Automatisch'], ['give', 'Verteilen'], ['walk', 'Nur laufen']].map(([m, t]) => '<button type="button" data-a="mode" data-x="' + m + '" aria-pressed="' + (live.mode === m) + '">' + t + '</button>').join('') + '</div><div class="row">' + btn('pause', live.paused ? 'Weiter' : 'Pause', 'grow') + btn('pocket', 'Hosentasche') + btn('end', 'Beenden', 'go grow') + '</div>';
+      if (live) return '<div id="state" class="state"><span id="st1"></span><span id="st2"></span></div>' + (plans.some(p => p.id === live.plan && p.legs) ? '<div class="row navrow"><div id="nav1" class="grow"></div>' + btn('nprev', 'Zurück') + btn('nnext', 'Weiter') + '</div>' : '') + stats([['', 'Kilometer', 't-km'], ['', 'Zeit', 't-time'], ['', 'davon verteilt', 't-give']]) + '<div class="seg">' + [['auto', 'Automatisch'], ['give', 'Verteilen'], ['walk', 'Nur laufen']].map(([m, t]) => '<button type="button" data-a="mode" data-x="' + m + '" aria-pressed="' + (live.mode === m) + '">' + t + '</button>').join('') + '</div><div class="row">' + btn('pause', live.paused ? 'Weiter' : 'Pause', 'grow') + btn('pocket', 'Hosentasche') + btn('end', 'Beenden', 'go grow') + '</div>';
       const open = streets.filter(s => s.c.share < .9).length;
-      return '<h2>' + (streets.length ? open + ' von ' + streets.length + ' Straßen noch offen' : 'Bereit für die nächste Tour') + '</h2>' + key + (D ? '<p class="mute">Vorschau mit erfundenem Ort und simuliertem GPS, etwa 35-mal schneller als echt.</p>' : streets.length ? '' : '<p>Zoom auf dein Gebiet und tippe auf „Straßen laden“, dann siehst du offene Straßen in Rot.</p>') + (iosTab ? '<p><b>Erst installieren:</b> Tippe in Safari auf Teilen und dann auf „Zum Home-Bildschirm“. Sonst kann Safari deine Touren nach ein paar Tagen löschen.</p>' : '') + btn('start', 'Tour starten', 'go big');
+      return far + '<h2>' + (streets.length ? open + ' von ' + streets.length + ' Straßen noch offen' : 'Bereit für die nächste Tour') + '</h2>' + key + (D ? '<p class="mute">Vorschau mit erfundenem Ort und simuliertem GPS, etwa 35-mal schneller als echt.</p>' : streets.length ? '' : '<p>Zoom auf dein Gebiet und tippe auf „Straßen laden“, dann siehst du offene Straßen in Rot.</p>') + (iosTab ? '<p><b>Erst installieren:</b> Tippe in Safari auf Teilen und dann auf „Zum Home-Bildschirm“. Sonst kann Safari deine Touren nach ein paar Tagen löschen.</p>' : '') + btn('start', 'Tour starten', 'go big');
     },
     streets() {
       if (!streets.length) return '<h2>Noch keine Straßen geladen</h2><p>Zoom auf der Karte auf dein Gebiet und tippe dort auf „Straßen laden“.</p>';
@@ -302,7 +382,9 @@
     },
     plans() {
       if (draw) { let m = 0; draw.pts.forEach((p, i) => { if (i) m += C.dist(draw.pts[i - 1], p); }); return '<h2>Route zeichnen: ' + km(m) + ' km</h2><p>Tippe auf der Karte die Straßen entlang, an jeder Ecke und Kurve einmal.</p><label for="pn">Name der Route</label><input type="text" id="pn" maxlength="80" value="' + esc(draw.name) + '"><div class="row" style="margin-top:10px"><button type="button" class="go grow" data-a="psave"' + (draw.pts.length < 2 ? ' disabled' : '') + '>Speichern</button>' + btn('pundo', 'Zurück') + btn('pcancel', 'Abbrechen') + '</div>'; }
-      return '<h2>Geplante Routen</h2>' + (plans.length ? '<ul>' + plans.map(p => '<li><button type="button" class="item" data-a="plan" data-x="' + p.id + '"><b>' + esc(p.name) + '</b><span class="n">' + Math.round(p.c.share * 100) + ' %</span><span>' + km(p.c.total) + ' km, noch ' + km(p.c.total - p.c.done) + ' km offen</span><span>seit ' + day(p.since) + '</span><div class="bar"><i style="width:' + p.c.share * 100 + '%"></i></div></button><div class="row" style="padding-bottom:10px">' + btn('preset', 'Neu beginnen', '', p.id) + del('pdel', p.id) + '</div></li>').join('') + '</ul>' : '<p>Zeichne eine Route auf die Karte. Beim Laufen wird sie Stück für Stück grün.</p>') + '<div class="row">' + btn('pnew', 'Neue Route', 'go big') + '</div>';
+      if (sug && sug.res) { const r = sug.res, n = r.streets.length; return '<h2>Vorschlag: ' + n + (n === 1 ? ' Straße' : ' Straßen') + '</h2>' + stats([[km(r.m), 'Kilometer'], [min(r.s * 1000), 'geschätzt'], [km(r.walkM), 'km ohne Verteilen']]) + (r.left ? '<p>In ' + sug.h + ' h passen nicht alle offenen Straßen. Der Rest bleibt für die nächste Tour.</p>' : '') + '<div class="row">' + btn('sgo', 'Speichern', 'go grow') + btn('sedit', 'Ändern') + btn('sclose', 'Verwerfen') + '</div><h3>Ablauf</h3>' + legList(r.legs); }
+      if (sug) { const sel = (id, l, o, v) => '<label for="' + id + '">' + l + '</label><select id="' + id + '" class="wide">' + o.map(([a, b]) => '<option value="' + a + '"' + (String(v) === String(a) ? ' selected' : '') + '>' + b + '</option>').join('') + '</select>'; return '<h2>Beste Route vorschlagen</h2><p>Schieb die Karte auf dein Gebiet. Eingeplant werden die offenen Straßen, die du gerade auf der Karte siehst.</p>' + sel('s-sides', 'Straßenseiten', [['auto', 'Automatisch: große Straßen je Seite, kleine im Zickzack'], ['sep', 'Immer erst eine Seite, dann die andere'], ['zig', 'Immer im Zickzack']], sug.sides) + sel('s-h', 'Zeit', [[1, '1 Stunde'], [2, '2 Stunden'], [3, '3 Stunden'], [4, '4 Stunden'], [0, 'Ohne Limit']], sug.h) + (D ? '' : sel('s-from', 'Start', [['me', 'Mein Standort'], ['map', 'Kartenmitte']], sug.from)) + '<label class="opt">Am Ende zurück zum Start<input type="checkbox" id="s-loop"' + (sug.loop ? ' checked' : '') + '></label><div class="row">' + btn('scalc', 'Route berechnen', 'go grow') + btn('sclose', 'Abbrechen') + '</div>'; }
+      return '<h2>Geplante Routen</h2>' + (plans.length ? '<ul>' + plans.map(p => '<li><button type="button" class="item" data-a="plan" data-x="' + p.id + '"><b>' + esc(p.name) + '</b><span class="n">' + Math.round(p.c.share * 100) + ' %</span><span>' + km(p.c.total) + ' km, noch ' + km(p.c.total - p.c.done) + ' km offen</span><span>seit ' + day(p.since) + '</span><div class="bar"><i style="width:' + p.c.share * 100 + '%"></i></div></button><div class="row" style="padding-bottom:10px">' + (p.legs ? btn('pstart', 'Losgehen', 'go', p.id) : '') + btn('preset', 'Neu beginnen', '', p.id) + del('pdel', p.id) + '</div>' + (p.legs && openPlan === p.id ? legList(p.legs) : '') + '</li>').join('') + '</ul>' : '<p>Zeichne eine Route auf die Karte. Beim Laufen wird sie Stück für Stück grün.</p>') + '<div class="row">' + btn('sopen', 'Beste Route vorschlagen', 'go big') + btn('pnew', 'Selbst zeichnen', 'big') + '</div>';
     },
     tours() {
       const t = openTour && tours.find(t => t.id === openTour);
@@ -311,9 +393,10 @@
       return '<h2>' + tours.length + (tours.length === 1 ? ' Tour, ' : ' Touren, ') + km(tours.reduce((s, t) => s + an(t).m, 0)) + ' km</h2><ul>' + tours.slice().sort((a, b) => b.start - a.start).map(t => '<li><button type="button" class="item" data-a="tour" data-x="' + t.id + '"><b>' + esc(t.name) + '</b><span class="n">' + km(an(t).m) + ' km</span><span>' + day(t.start) + '</span><span>' + min(t.dur) + ', davon ' + min(an(t).giveMs) + ' verteilt</span></button></li>').join('') + '</ul>';
     },
     more() {
-      return '<h2>Einstellungen</h2><label for="kmh"><b>Verteilen erkennen bis <span id="kv">' + set.kmh.toLocaleString('de-DE') + '</span> km/h</b></label><input type="range" id="kmh" min="2" max="5" step="0.1" value="' + set.kmh + '"><p class="mute">Kommst du langsamer voran, weil du an Häusern hältst, zählt es als verteilt. Wird dein Rückweg mitgezählt, stell den Wert niedriger. Fehlen verteilte Straßen, stell ihn höher.</p><label class="opt">Laufspuren auf der Karte zeigen<input type="checkbox" id="tracks"' + (set.tracks ? ' checked' : '') + '></label><p class="mute">Gezählt wird pro Tour: Beide Straßenseiten in einer Tour sind 1×. Läufst du die Straße in einer neuen Tour wieder ab, sind es 2×.</p><h3>Sicherung</h3>' + (D ? '<p class="mute">In der Vorschau nicht verfügbar. In der App kannst du alle Touren als Datei sichern und wieder einlesen.</p>' : '<p class="mute">Alles liegt nur auf diesem Handy. Sichere es ab und zu als Datei.</p><div class="row">' + btn('export', 'Sichern') + '<label class="file">Einlesen<input type="file" id="imp" accept=".json,application/json"></label></div>');
+      return '<h2>Einstellungen</h2><label for="kmh"><b>Verteilen erkennen bis <span id="kv">' + set.kmh.toLocaleString('de-DE') + '</span> km/h</b></label><input type="range" id="kmh" min="2" max="5" step="0.1" value="' + set.kmh + '"><p class="mute">Kommst du langsamer voran, weil du an Häusern hältst, zählt es als verteilt. Wird dein Rückweg mitgezählt, stell den Wert niedriger. Fehlen verteilte Straßen, stell ihn höher.</p><label class="opt">Laufspuren auf der Karte zeigen<input type="checkbox" id="tracks"' + (set.tracks ? ' checked' : '') + '></label><p class="mute">Gezählt wird pro Tour: Beide Straßenseiten in einer Tour sind 1×. Läufst du die Straße in einer neuen Tour wieder ab, sind es 2×.</p>' + syncBox() + '<h3>Sicherung</h3>' + (D ? '<p class="mute">In der Vorschau nicht verfügbar. In der App kannst du alle Touren als Datei sichern und wieder einlesen.</p>' : '<p class="mute">Alles liegt nur auf diesem Handy. Sichere es ab und zu als Datei.</p><div class="row">' + btn('export', 'Sichern') + '<label class="file">Einlesen<input type="file" id="imp" accept=".json,application/json"></label></div>');
     }
   };
+  const syncBox = () => '<h3>PC und Handy verbinden</h3>' + (D ? '<p class="mute">In der Vorschau nicht verfügbar.</p>' : !window.SYNC_URL ? '<p class="mute">Der Live-Abgleich ist noch nicht eingerichtet.</p>' : sync ? '<p><b id="sy">' + esc(syncMsg) + '</b></p><p>Dein Code für weitere Geräte:</p><p class="code">' + esc(set.code) + '</p><p class="mute">Gib ihn auf dem anderen Gerät unter „Mehr“ ein. Wer den Code hat, sieht deine Touren und wo du gerade läufst.</p><div class="row">' + btn('unpair', armed === 'unpair' ? 'Wirklich trennen?' : 'Dieses Gerät trennen', 'danger') + '</div>' : '<p>Touren, Straßen und Routen erscheinen dann auf beiden Geräten, und am PC siehst du live, wo du läufst.</p><div class="row">' + btn('pair', 'Neuen Code erstellen', 'go big') + '</div><label for="code" style="display:block;margin-top:12px">Oder Code vom anderen Gerät</label><div class="row" style="margin-top:0"><input type="text" id="code" class="grow" style="width:auto" maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKLM-NPQR">' + btn('join', 'Verbinden') + '</div>');
   function render() {
     const p = $('panel'), y = p.scrollTop, same = p.dataset.v === view + (openTour || ''); p.innerHTML = V[view](); p.dataset.v = view + (openTour || ''); p.scrollTop = same ? y : 0;
     document.querySelectorAll('#nav button').forEach(b => b.dataset.v === view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
@@ -323,27 +406,32 @@
   const A = {
     start: () => begin(), pocket: () => { pocket.hidden = false; }, pause, mode, end: () => { if (!live.pts.length) { if (arm('empty')) endLive().then(render); else say('Noch kein GPS-Punkt. Nochmal tippen zum Abbrechen.', 4000); return; } if (!live.paused) pause(); liveA = C.analyse(live, set.kmh); ending = true; render(); },
     back: () => { ending = false; pause(); }, save: () => finish($('nm').value.trim()), drop: () => { if (arm('drop')) endLive().then(() => { recount(); paint(); render(); }); },
+    watch: () => { const p = rem[0] && rem[0].pts; if (p && p.length) map.setView([p[p.length - 1][0], p[p.length - 1][1]], 17); },
     street: x => focusStreet(streets.find(s => s.id == x)), tour: x => { openTour = x; follow = false; paint(); fit(tours.find(t => t.id === x).pts); render(); }, tback: () => { openTour = null; paint(); render(); },
-    tdel: x => { if (!arm('tdel' + x)) return; store.del('tour:' + x); tours = tours.filter(t => t.id !== x); openTour = null; rebuild(); render(); },
-    flip: i => { const t = tours.find(t => t.id === openTour), r = an(t).runs[i]; (t.fixes = t.fixes || []).push([t.pts[r.a][2], t.pts[r.b][2], r.give ? 0 : 1]); t._a = null; save('tour:' + t.id, clean(t)); rebuild(); render(); },
+    tdel: x => { if (!arm('tdel' + x)) return; store.del('tour:' + x); touch('tour:' + x, true); tours = tours.filter(t => t.id !== x); openTour = null; rebuild(); render(); },
+    flip: i => { const t = tours.find(t => t.id === openTour), r = an(t).runs[i]; (t.fixes = t.fixes || []).push([t.pts[r.a][2], t.pts[r.b][2], r.give ? 0 : 1]); t._a = null; save('tour:' + t.id, clean(t)); touch('tour:' + t.id); rebuild(); render(); },
     pnew: () => { draw = { name: 'Route ' + (plans.length + 1), pts: [] }; follow = false; render(); }, pundo: () => { draw.pts.pop(); paintTop(); render(); }, pcancel: () => { draw = null; paintTop(); render(); },
-    psave: () => { plans.push({ id: 'p' + Date.now(), name: $('pn').value.trim() || draw.name, pts: draw.pts, since: now() }); draw = null; keepPlans(); }, plan: x => { follow = false; fit(plans.find(p => p.id === x).pts); },
-    preset: x => { plans.find(p => p.id === x).since = now(); keepPlans(); say('Die Route beginnt wieder bei 0 %', 3000); }, pdel: x => { if (arm('pdel' + x)) { plans = plans.filter(p => p.id !== x); keepPlans(); } }, export: exportAll
+    psave: () => { plans.push({ id: 'p' + Date.now(), name: $('pn').value.trim() || draw.name, pts: draw.pts, since: now() }); draw = null; touch('plan:' + plans[plans.length - 1].id); keepPlans(); }, plan: x => { follow = false; openPlan = openPlan === x ? null : x; if (openPlan) fit(plans.find(p => p.id === x).pts); paint(); render(); },
+    pstart: x => { if (live) say('Es läuft schon eine Tour.', 3000); else begin(false, x); }, nnext: () => { const n = plans.find(p => p.id === live.plan).legs.length; live.nav = { i: Math.min(n, live.nav.i + 1), m: 0, p: null }; paintTop(); tickNav(); }, nprev: () => { live.nav = { i: Math.max(0, live.nav.i - 1), m: 0, p: null }; paintTop(); tickNav(); },
+    sopen: () => { sug = { sides: 'auto', h: 2, loop: true, from: 'me' }; openPlan = null; paint(); render(); }, sclose: () => { sug = null; paint(); render(); }, sedit: () => { sug.res = null; paint(); render(); }, scalc: calc, ssave: keepSug, sgo: keepSug,
+    pair: () => { const c = window.Sync.newCode(); connect(c, true); }, join: () => { const c = $('code').value; if (!window.Sync.valid(c)) say('Der Code hat 16 Zeichen.', 4000); else connect(c, false); }, unpair: () => { if (arm('unpair')) { sync.stop(); sync = null; set.code = null; rem = []; save('settings', set).catch(() => {}); recount(); paint(); render(); } },
+    preset: x => { plans.find(p => p.id === x).since = now(); touch('plan:' + x); keepPlans(); say('Die Route beginnt wieder bei 0 %', 3000); }, pdel: x => { if (arm('pdel' + x)) { plans = plans.filter(p => p.id !== x); touch('plan:' + x, true); keepPlans(); } }, export: exportAll
   };
   function keepPlans() { save('plans', plans.map(clean)).catch(() => {}); recount(); paint(); render(); }
   $('panel').addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset.x); });
   $('panel').addEventListener('input', e => { if (e.target.id === 'pn') draw.name = e.target.value; if (e.target.id === 'kmh') $('kv').textContent = (+e.target.value).toLocaleString('de-DE'); });
   $('panel').addEventListener('change', e => {
     const i = e.target.id, v = e.target.value;
+    if (i.startsWith('s-')) sug[i.slice(2)] = i === 's-loop' ? e.target.checked : i === 's-h' ? +v : v;
     if (i === 'filter') { filter = v; render(); }
     if (i === 'since') { set.since = +v; recount(); paint(); render(); }
     if (i === 'tracks') { set.tracks = e.target.checked; paint(); }
     if (i === 'kmh') { set.kmh = +v; tours.forEach(t => t._a = null); rebuild(); }
-    if (i === 'tn') { const t = tours.find(t => t.id === openTour); t.name = v.trim() || t.name; save('tour:' + t.id, clean(t)); }
+    if (i === 'tn') { const t = tours.find(t => t.id === openTour); t.name = v.trim() || t.name; save('tour:' + t.id, clean(t)); touch('tour:' + t.id); }
     if (i === 'imp' && e.target.files[0]) importAll(e.target.files[0]);
     if (['since', 'tracks', 'kmh'].includes(i)) save('settings', set).catch(() => {});
   });
-  $('nav').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (draw && b.dataset.v !== 'plans') { say('Speichere die Route zuerst oder brich ab.', 3000); return; } view = b.dataset.v; openTour = null; recount(); paint(); render(); });
+  $('nav').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; if (draw && b.dataset.v !== 'plans') { say('Speichere die Route zuerst oder brich ab.', 3000); return; } view = b.dataset.v; openTour = null; openPlan = null; if (view !== 'plans') sug = null; recount(); paint(); render(); });
   $('load').addEventListener('click', loadStreets);
   $('locate').addEventListener('click', async () => {
     follow = true; if (live && lastFix) { map.setView(lastFix.p, Math.max(17, map.getZoom())); return; }
@@ -362,15 +450,15 @@
       for (const p of D.past) { const t0 = Date.now() - p.days * 864e5, f = new C.Filter(), pts = []; for (const g of D.walk(p.legs, t0)) { const q = f.add(g.lat, g.lng, g.t, g.acc); if (q) pts.push(q); } const e = pts[pts.length - 1][2]; tours.push({ id: 'd' + p.days, name: p.name, start: t0, end: e, dur: e - t0, pts }); }
       const g = n => D.ways.find(w => w.name === n).g; plans.push({ id: 'p1', name: 'Südrunde', since: Date.now() - 6 * 864e5, pts: [...g('Lindenstraße'), ...g('Am Mühlbach').slice(3), ...g('Schulstraße').slice().reverse()] });
     } else {
-      try { await store.open(); for (const [k, v] of await store.all()) { if (k.startsWith('tour:')) tours.push(v); else if (k === 'plans') plans = v; else if (k === 'ways') ways = v; else if (k === 'settings') Object.assign(set, v); else if (k === 'live') old = v; } }
+      try { await store.open(); for (const [k, v] of await store.all()) { if (k.startsWith('tour:')) tours.push(v); else if (k === 'plans') plans = v; else if (k === 'ways') ways = v; else if (k === 'settings') Object.assign(set, v); else if (k === 'sv') sv = v; else if (k === 'live') old = v; } }
       catch (e) { say('Der Speicher ist gesperrt (privates Surfen?). Touren gehen beim Schließen verloren.'); }
       const p = tours[0] && tours[0].pts[0] || ways[0] && ways[0].g[0] || set.view; if (p) C.setRef(p[0]);
       if (set.view) map.setView([set.view[0], set.view[1]], set.view[2]);
       if (!native && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
     }
-    regroup(); rebuild();
+    regroup(); rebuild(); if (set.code && window.SYNC_URL && !D) connect(set.code);
     if (old && old.pts && old.pts.length) { // App wurde mitten in der Tour beendet
-      live = old; C.setRef(old.pts[0][0]); if (!live.paused) { live.paused = true; live.pauseAt = old.pts[old.pts.length - 1][2]; }
+      live = old; live.nav = live.nav || { i: 0, m: 0, p: null }; C.setRef(old.pts[0][0]); if (!live.paused) { live.paused = true; live.pauseAt = old.pts[old.pts.length - 1][2]; }
       await begin(true); say('Deine letzte Tour ist noch da. Tippe auf „Weiter“ oder „Beenden“.', 9000);
     } else render();
   }
