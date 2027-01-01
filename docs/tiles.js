@@ -35,11 +35,13 @@
     for (const f of t.housenumber ? t.housenumber.ft : []) for (const l of f.lines) for (const [x, y] of l) if (x >= 0 && y >= 0 && x < EXT && y < EXT) h.push([...ll(tx + x / EXT, ty + y / EXT), '', String(f.t.housenumber)]);
     return { w, h };
   }
-  async function load(s, w, n, e) {
+  const along = pts => [...new Map(pts.map(p => tile(p[0], p[1]).map(Math.floor)).map(t => [t + '', t])).values()];
+  const load = (s, w, n, e) => fetchTiles(tiles(s, w, n, e));
+  async function fetchTiles(list) {
     const get = async u => { for (let i = 0; ; i++) try { const r = await fetch(u, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error('Fehler ' + r.status); return r; } catch (x) { if (i === 2) throw x; await new Promise(r => setTimeout(r, 800)); } };
     const url = (await (await get('https://tiles.openfreemap.org/planet')).json()).tiles[0];
-    return Promise.all(tiles(s, w, n, e).map(async ([x, y]) => ({ k: x + '-' + y, ...parse(await (await get(url.replace('{z}', Z).replace('{x}', x).replace('{y}', y))).arrayBuffer(), x, y) })));
+    return Promise.all(list.map(async ([x, y]) => ({ k: x + '-' + y, ...parse(await (await get(url.replace('{z}', Z).replace('{x}', x).replace('{y}', y))).arrayBuffer(), x, y) })));
   }
-  const api = { load, tiles, parse, clip };
+  const api = { load, fetchTiles, along, tiles, parse, clip };
   if (typeof module !== 'undefined') module.exports = api; else root.Tiles = api;
 })(typeof self !== 'undefined' ? self : this);

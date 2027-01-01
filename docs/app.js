@@ -91,7 +91,7 @@
     cov.clearLayers();
     if (openTour) { const t = tours.find(t => t.id === openTour); if (t) { const a = an(t); for (const r of a.runs) line(t.pts.slice(r.a, r.b + 1), r.give ? { color: COL[1], weight: 5 } : { color: '#6d727d', weight: 3, dashArray: '2 7' }, cov); return paintTop(); } }
     if (view === 'plans' && (plans.length || sug)) { if (sug) { if (sug.res) { for (const s of streets) drawPieces(s.pcs, cov, 6); drawRoute(sug.res.legs, cov); const q = sug.start; L.circleMarker(q, { renderer: rs, radius: 9, color: '#15171c', weight: 4, fillColor: '#ffe14d', fillOpacity: 1, interactive: false }).addTo(cov); } } else for (const p of plans) if (!openPlan || p.id === openPlan) { drawPieces(p.pcs, cov, 8); if (p.legs && p.id === openPlan) drawRoute(p.legs, cov); } }
-    else for (const s of streets) drawPieces(s.pcs, cov, 8, () => focusStreet(s));
+    else { for (const s of streets) drawPieces(s.pcs, cov, 8, () => focusStreet(s)); for (const p of plans) line(p.pts, { color: '#15171c', weight: 2, opacity: .75 }, cov); }
     if (set.tracks && view !== 'plans') for (const t of tours) if (!ids || ids.has(t.id)) trackPieces(t, an(t));
     paintTop();
   }
@@ -122,8 +122,9 @@
   const an = t => t._a || (t._a = C.analyse(t, set.kmh));
   function rebuild() { index = new C.Index(); for (const t of tours) { if (t.pts.length) index.add(t.id, t.pts, an(t).runs); } recount(); paint(); }
   const pk = p => p.x.toFixed(1) + ',' + p.y.toFixed(1);
-  function regroup() { const all = [...cells.values()]; net = C.weld(all.flatMap(c => c.w)); const gs = C.groupStreets(net.filter(w => w.name)), inside = p => !area.length || area.some(b => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]);
-    C.assign(gs, all.flatMap(c => c.h).map((h, i) => [i, ...h])); streets = gs.filter(s => s.pcs.some(p => inside(p.p))); for (const s of streets) s.c = C.cover(s.pcs, [], null); hmap = new Map(); for (const s of gs) for (const p of s.pcs) if (p.hr || p.hl) hmap.set(pk(p), [p.hr, p.hl]); }
+  function regroup() { const all = [...cells.values()]; net = C.weld(all.flatMap(c => c.w)); const gs = C.groupStreets(net.filter(w => w.name)), inside = p => D || area.some(b => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]);
+    C.assign(gs, all.flatMap(c => c.h).map((h, i) => [i, ...h])); const onPlan = new Set(); if (plans.length && net.length) { const G = R.graph(net); for (const p of plans) for (const i of pick(G, planLines(p), !p.legs)) for (const q of C.pieces(G.edges[i].pts)) onPlan.add(pk(q)); }
+    streets = gs.filter(s => s.pcs.some(p => inside(p.p) || onPlan.has(pk(p)))); for (const s of streets) s.c = C.cover(s.pcs, [], null); hmap = new Map(); for (const s of gs) for (const p of s.pcs) if (p.hr || p.hl) hmap.set(pk(p), [p.hr, p.hl]); }
   const sideHouses = pts => C.pieces(pts).reduce((a, p) => { const h = hmap.get(pk(p)); return h ? [a[0] + h[0], a[1] + h[1]] : a; }, [0, 0]);
   const ca = n => 'ca. ' + Math.round(n).toLocaleString('de-DE') + (Math.round(n) === 1 ? ' Haus' : ' Häuser');
   const openH = () => streets.reduce((s, x) => s + x.h - x.c.hd, 0);
@@ -289,18 +290,18 @@
   }
   async function calc() {
     if (!streets.length) { say('Lade zuerst die Straßen für dein Gebiet.', 5000); return; }
-    let c = map.getCenter(), start = [c.lat, c.lng]; const b = map.getBounds(), my = sug; let note = '';
+    const my = sug, src = plans.find(p => p.id === my.src), b = src ? L.latLngBounds(src.pts) : map.getBounds(); let c = b.getCenter(), start = src ? src.pts[0] : [c.lat, c.lng], note = '';
     if (!D && my.from === 'me') {
       say('Suche deinen Standort …');
       const p = lastFix && live ? lastFix.p : await new Promise(ok => { let stop = null, done = false; const end = x => { if (done) return; done = true; clearTimeout(t); if (stop) stop(); ok(x); }, t = setTimeout(() => end(null), 12000); source(g => end([g.lat, g.lng]), () => end(null)).then(s => { stop = s; if (done) s(); }).catch(() => end(null)); });
-      if (p && b.pad(1).contains(p)) start = p; else note = p ? 'Du bist weit weg vom Gebiet. Start ist die Kartenmitte.' : 'Kein Standort. Start ist die Kartenmitte.';
+      if (p && b.pad(1).contains(p)) start = p; else note = p ? 'Du bist weit weg vom Gebiet. Start ist ' + (src ? 'der Anfang deiner Route.' : 'die Kartenmitte.') : 'Kein Standort. Start ist ' + (src ? 'der Anfang deiner Route.' : 'die Kartenmitte.');
     }
     if (sug !== my) return; say(note, 5000);
     const none = new Set(); if (my.skip) for (const s of streets) if (s.none) for (const p of s.pcs) none.add(pk(p));
     const mine = new Set(streets.flatMap(s => s.pcs.map(pk)));
-    my.start = start; my.G = R.graph(net); my.old = [];
-    my.sel = new Set(my.G.edges.filter(e => { if (!e.name) return false; const m = e.pts[e.pts.length >> 1], p = C.pieces(e.pts); return (b.contains(m) || b.contains(e.pts[0]) && b.contains(e.pts[e.pts.length - 1])) && p.length > 0 && mine.has(pk(p[0])) && !none.has(pk(p[0])) && C.cover(p, [index, liveIx, remIx], ids).share < .7; }).map(e => e.i));
-    if (!my.sel.size) { say('Auf diesem Kartenausschnitt ist nichts mehr offen.', 6000); return; }
+    my.start = start; my.G = R.graph(net); my.old = []; const own = src && pick(my.G, planLines(src), !src.legs);
+    my.sel = new Set(my.G.edges.filter(e => { if (!e.name) return false; const m = e.pts[e.pts.length >> 1], p = C.pieces(e.pts); return (own ? own.has(e.i) : b.contains(m) || b.contains(e.pts[0]) && b.contains(e.pts[e.pts.length - 1])) && p.length > 0 && mine.has(pk(p[0])) && !none.has(pk(p[0])) && C.cover(p, [index, liveIx, remIx], ids).share < .7; }).map(e => e.i));
+    if (!my.sel.size) { say(src ? 'Auf dieser Route ist nichts mehr offen.' : 'Auf diesem Kartenausschnitt ist nichts mehr offen.', 6000); return; }
     const r = solveSug(my.h * 3600); if (!r) return;
     if (r.tooShort) { say('In dieser Zeit schaffst du nicht einmal die nächste Straße. Wähl mehr Zeit.', 6000); return; }
     my.sel = new Set(r.req); follow = false; show(r); fit(r.legs.flatMap(l => l.pts));
@@ -319,11 +320,13 @@
     resolve(); say(best.name + (off ? ' entfernt' : ' hinzugefügt') + ', Route neu berechnet', 2500);
   }
   // gespeicherte Route auf das aktuelle Straßennetz legen
-  function pick(G, lines) { const ps = lines.flatMap(C.pieces), grid = new Map(), k = (x, y) => Math.floor(x / 20) + ',' + Math.floor(y / 20); for (const p of ps) { const q = k(p.x, p.y); if (!grid.has(q)) grid.set(q, []); grid.get(q).push(p); } const on = p => { for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const o of grid.get(k(p.x + i * 20, p.y + j * 20)) || []) if (Math.hypot(o.x - p.x, o.y - p.y) < 14 && Math.abs(o.dir[0] * p.dir[0] + o.dir[1] * p.dir[1]) > .85) return true; return false; }; return new Set(G.edges.filter(e => { if (!e.name) return false; const q = C.pieces(e.pts); return q.length && q.filter(on).length > q.length * .6; }).map(e => e.i)); }
+  const planLines = p => p.lines || [p.pts];
+  function pick(G, lines, drawn) { const tol = drawn ? 25 : 14, part = drawn ? .5 : .6; // von Hand gezeichnet: großzügiger zuordnen
+    const ps = lines.flatMap(C.pieces), grid = new Map(), k = (x, y) => Math.floor(x / 25) + ',' + Math.floor(y / 25); for (const p of ps) { const q = k(p.x, p.y); if (!grid.has(q)) grid.set(q, []); grid.get(q).push(p); } const on = p => { for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const o of grid.get(k(p.x + i * 25, p.y + j * 25)) || []) if (Math.hypot(o.x - p.x, o.y - p.y) < tol && Math.abs(o.dir[0] * p.dir[0] + o.dir[1] * p.dir[1]) > .82) return true; return false; }; return new Set(G.edges.filter(e => { if (!e.name) return false; const q = C.pieces(e.pts); return q.length && q.filter(on).length > q.length * part; }).map(e => e.i)); }
   function editPlan(x) {
-    const p = plans.find(p => p.id === x), G = R.graph(net), sel = pick(G, p.lines);
+    const p = plans.find(p => p.id === x), G = R.graph(net), sel = pick(G, planLines(p), !p.legs);
     if (!sel.size) { say('Die Straßen dieser Route sind nicht mehr geladen. Lade sie auf der Karte neu.', 6000); return; }
-    sug = { id: x, sides: p.sides || 'auto', h: 0, loop: p.loop !== false, from: 'map', start: p.start || p.pts[0], G, sel, old: [] }; openPlan = null; follow = false; resolve(); fit(p.pts);
+    sug = { id: x, sides: p.sides || 'auto', h: 0, loop: p.loop !== false, from: 'map', start: p.start || p.pts[0], skip: false, G, sel, old: [] }; openPlan = null; follow = false; resolve(); fit(p.pts);
   }
   function packRoute(r) { const q = l => l.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]); return { h: Math.round(r.h), pts: q(r.legs.flatMap(l => l.pts)), lines: r.lines.map(q), legs: r.legs.map(l => ({ name: l.name, give: l.give, side: l.side, back: l.back, h: Math.round(l.h), m: Math.round(l.m), air: l.air, pts: q(l.pts) })) }; }
   function keepSug() {
@@ -347,7 +350,7 @@
     try {
       let dev = null; try { dev = localStorage.getItem('geraet'); if (!dev) localStorage.setItem('geraet', dev = 'g' + Math.random().toString(36).slice(2, 10)); } catch (e) { dev = 'g' + Math.random().toString(36).slice(2, 10); }
       for (const t of tours) sv['tour:' + t.id] = sv['tour:' + t.id] || 1; for (const p of plans) sv['plan:' + p.id] = sv['plan:' + p.id] || 1; for (const k of cells.keys()) sv['cell:' + k] = sv['cell:' + k] || 1; if (area.length) sv.area = sv.area || 1;
-      const note = (k, v) => { sv[k] = v; return store.set('sv', sv); }, again = () => { clearTimeout(fixT); fixT = setTimeout(() => { regroup(); rebuild(); if (!ending && !draw && !sug && document.activeElement.tagName !== 'INPUT') render(); }, 250); };
+      const note = (k, v) => { sv[k] = v; return store.set('sv', sv); }, again = () => { clearTimeout(fixT); fixT = setTimeout(() => { regroup(); rebuild(); fillPlans(); if (!ending && !draw && !sug && document.activeElement.tagName !== 'INPUT') render(); }, 250); };
       const s = new window.Sync({
         url: window.SYNC_URL, code, device: dev, versions: sv,
         get: k => k === 'area' ? area : k.startsWith('cell:') ? cells.get(k.slice(5)) : k.startsWith('tour:') ? (x => x && clean(x))(tours.find(t => 'tour:' + t.id === k)) : (x => x && clean(x))(plans.find(p => 'plan:' + p.id === k)),
@@ -418,8 +421,8 @@
     plans() {
       if (draw) { let m = 0; draw.pts.forEach((p, i) => { if (i) m += C.dist(draw.pts[i - 1], p); }); return '<h2>Route zeichnen: ' + km(m) + ' km</h2><p>Tippe auf der Karte die Straßen entlang, an jeder Ecke und Kurve einmal.</p><label for="pn">Name der Route</label><input type="text" id="pn" maxlength="80" value="' + esc(draw.name) + '"><div class="row" style="margin-top:10px"><button type="button" class="go grow" data-a="psave"' + (draw.pts.length < 2 ? ' disabled' : '') + '>Speichern</button>' + btn('pundo', 'Zurück') + btn('pcancel', 'Abbrechen') + '</div>'; }
       if (sug && sug.res) { const r = sug.res, n = r.streets.length; return '<h2>' + (sug.id ? 'Route: ' : 'Vorschlag: ') + n + (n === 1 ? ' Straße' : ' Straßen') + '</h2>' + stats([[km(r.m), 'Kilometer'], [min(r.s * 1000), 'geschätzt'], [km(r.walkM), 'km ohne Verteilen']]) + (r.h >= 1 ? '<p><b>' + ca(r.h) + '</b> auf dieser Route, so viele Flyer brauchst du mindestens. Bei Mehrfamilienhäusern entsprechend mehr.</p>' : '') + (r.left && !sug.id && sug.h ? '<p>In ' + sug.h + ' h passen nicht alle offenen Straßen. Der Rest bleibt für die nächste Tour.</p>' : '') + '<div class="row">' + '<button type="button" class="go grow" data-a="sgo"' + (n ? '' : ' disabled') + '>Speichern</button>' + '<button type="button" data-a="sundo"' + (sug.old.length ? '' : ' disabled') + '>Rückgängig</button>' + btn('sclose', sug.id ? 'Abbrechen' : 'Verwerfen') + '</div><h3>Bearbeiten</h3><p>' + (sug.move ? '<b>Tippe auf der Karte auf den neuen Startpunkt.</b>' : 'Tippe auf der Karte eine Straße an, um sie hinzuzufügen oder zu entfernen. Die beste Route wird sofort neu berechnet.') + '</p><div class="seg two"><button type="button" data-a="swhole" data-x="1" aria-pressed="' + (sug.whole !== false) + '">Ganze Straße</button><button type="button" data-a="swhole" data-x="0" aria-pressed="' + (sug.whole === false) + '">Nur Abschnitt</button></div>' + sidesSel() + '<label class="opt">Am Ende zurück zum Start<input type="checkbox" id="s-loop"' + (sug.loop ? ' checked' : '') + '></label><div class="row">' + btn('smove', 'Start verschieben') + '</div><h3>Ablauf</h3>' + legList(r.legs); }
-      if (sug) { return '<h2>Beste Route vorschlagen</h2><p>Schieb die Karte auf dein Gebiet. Eingeplant werden die offenen Straßen, die du gerade auf der Karte siehst.</p>' + sidesSel() + sel('s-h', 'Zeit', [[1, '1 Stunde'], [2, '2 Stunden'], [3, '3 Stunden'], [4, '4 Stunden'], [0, 'Ohne Limit']], sug.h) + (D ? '' : sel('s-from', 'Start', [['me', 'Mein Standort'], ['map', 'Kartenmitte']], sug.from)) + '<label class="opt">Am Ende zurück zum Start<input type="checkbox" id="s-loop"' + (sug.loop ? ' checked' : '') + '></label>' + (streets.some(s => s.none) ? '<label class="opt">Straßen ohne bekannte Häuser auslassen<input type="checkbox" id="s-skip"' + (sug.skip ? ' checked' : '') + '></label>' : '') + '<div class="row">' + btn('scalc', 'Route berechnen', 'go grow') + btn('sclose', 'Abbrechen') + '</div>'; }
-      return '<h2>Geplante Routen</h2>' + (plans.length ? '<ul>' + plans.map(p => '<li><button type="button" class="item" data-a="plan" data-x="' + p.id + '"><b>' + esc(p.name) + '</b><span class="n">' + Math.round(p.c.share * 100) + ' %</span><span>' + km(p.c.total) + ' km, noch ' + km(p.c.total - p.c.done) + ' km offen' + (p.h ? ', ' + ca(p.h) : '') + '</span><span>seit ' + day(p.since) + '</span><div class="bar"><i style="width:' + p.c.share * 100 + '%"></i></div></button><div class="row" style="padding-bottom:10px">' + (p.legs ? btn('pstart', 'Losgehen', 'go', p.id) : '') + btn('pedit', 'Bearbeiten', '', p.id) + btn('preset', 'Neu beginnen', '', p.id) + del('pdel', p.id) + '</div>' + (p.legs && openPlan === p.id ? legList(p.legs) : '') + '</li>').join('') + '</ul>' : '<p>Zeichne eine Route auf die Karte. Beim Laufen wird sie Stück für Stück grün.</p>') + '<div class="row">' + btn('sopen', 'Beste Route vorschlagen', 'go big') + btn('pnew', 'Selbst zeichnen', 'big') + '</div>';
+      if (sug) { return '<h2>Beste Route vorschlagen</h2>' + sel('s-src', 'Welche Straßen', [['', 'Alle offenen auf dem Kartenausschnitt']].concat(plans.map(p => [p.id, 'Meine Route: ' + esc(p.name)])), sug.src || '') + (sug.src ? '' : '<p class="mute">Schieb die Karte auf dein Gebiet. Eingeplant wird, was du gerade siehst.</p>') + sidesSel() + sel('s-h', 'Zeit', [[1, '1 Stunde'], [2, '2 Stunden'], [3, '3 Stunden'], [4, '4 Stunden'], [0, 'Ohne Limit']], sug.h) + (D ? '' : sel('s-from', 'Start', [['me', 'Mein Standort'], ['map', sug.src ? 'Anfang der Route' : 'Kartenmitte']], sug.from)) + '<label class="opt">Am Ende zurück zum Start<input type="checkbox" id="s-loop"' + (sug.loop ? ' checked' : '') + '></label>' + (streets.some(s => s.none) ? '<label class="opt">Straßen ohne bekannte Häuser auslassen<input type="checkbox" id="s-skip"' + (sug.skip ? ' checked' : '') + '></label>' : '') + '<div class="row">' + btn('scalc', 'Route berechnen', 'go grow') + btn('sclose', 'Abbrechen') + '</div>'; }
+      return '<h2>Geplante Routen</h2>' + (plans.length ? '<ul>' + plans.map(p => '<li><button type="button" class="item" data-a="plan" data-x="' + p.id + '"><b>' + esc(p.name) + '</b><span class="n">' + Math.round(p.c.share * 100) + ' %</span><span>' + km(p.c.total) + ' km, noch ' + km(p.c.total - p.c.done) + ' km offen' + (p.h ? ', ' + ca(p.h) : '') + '</span><span>seit ' + day(p.since) + '</span><div class="bar"><i style="width:' + p.c.share * 100 + '%"></i></div></button><div class="row" style="padding-bottom:10px">' + (p.legs ? btn('pstart', 'Losgehen', 'go', p.id) : btn('pbest', 'Beste Route daraus', 'go', p.id)) + btn('pedit', 'Bearbeiten', '', p.id) + btn('preset', 'Neu beginnen', '', p.id) + del('pdel', p.id) + '</div>' + (p.legs && openPlan === p.id ? legList(p.legs) : '') + '</li>').join('') + '</ul>' : '<p>Zeichne eine Route auf die Karte. Beim Laufen wird sie Stück für Stück grün.</p>') + '<div class="row">' + btn('sopen', 'Beste Route vorschlagen', 'go big') + btn('pnew', 'Selbst zeichnen', 'big') + '</div>';
     },
     tours() {
       const t = openTour && tours.find(t => t.id === openTour);
@@ -447,18 +450,30 @@
     tdel: x => { if (!arm('tdel' + x)) return; store.del('tour:' + x); touch('tour:' + x, true); tours = tours.filter(t => t.id !== x); openTour = null; rebuild(); render(); },
     flip: i => { const t = tours.find(t => t.id === openTour), r = an(t).runs[i]; (t.fixes = t.fixes || []).push([t.pts[r.a][2], t.pts[r.b][2], r.give ? 0 : 1]); t._a = null; save('tour:' + t.id, clean(t)); touch('tour:' + t.id); rebuild(); render(); },
     pnew: () => { draw = { name: 'Route ' + (plans.length + 1), pts: [] }; follow = false; render(); }, pundo: () => { draw.pts.pop(); paintTop(); render(); }, pcancel: () => { draw = null; paintTop(); render(); },
-    psave: () => { let p = draw.id && plans.find(p => p.id === draw.id); const name = $('pn').value.trim() || draw.name; if (p) { Object.assign(p, { name, pts: draw.pts }); delete p.pcs; } else plans.push(p = { id: 'p' + Date.now(), name, pts: draw.pts, since: now() }); draw = null; touch('plan:' + p.id); keepPlans(); }, plan: x => { follow = false; openPlan = openPlan === x ? null : x; if (openPlan) fit(plans.find(p => p.id === x).pts); paint(); render(); },
+    psave: () => { let p = draw.id && plans.find(p => p.id === draw.id); const name = $('pn').value.trim() || draw.name; if (p) { Object.assign(p, { name, pts: draw.pts }); delete p.pcs; } else plans.push(p = { id: 'p' + Date.now(), name, pts: draw.pts, since: now() }); draw = null; touch('plan:' + p.id); openPlan = p.id; keepPlans(); }, plan: x => { follow = false; openPlan = openPlan === x ? null : x; if (openPlan) fit(plans.find(p => p.id === x).pts); paint(); render(); },
     pstart: x => { if (live) say('Es läuft schon eine Tour.', 3000); else begin(false, x); }, nnext: () => { const n = plans.find(p => p.id === live.plan).legs.length; live.nav = { i: Math.min(n, live.nav.i + 1), m: 0, p: null }; paintTop(); tickNav(); }, nprev: () => { live.nav = { i: Math.max(0, live.nav.i - 1), m: 0, p: null }; paintTop(); tickNav(); },
     sopen: () => { sug = { sides: 'auto', h: 2, loop: true, from: 'me', skip: true }; openPlan = null; paint(); render(); }, sclose: () => { sug = null; paint(); render(); }, sundo: () => { sug.sel = sug.old.pop(); resolve(); }, swhole: x => { sug.whole = x === '1'; render(); }, smove: () => { sug.move = !sug.move; render(); }, nplan: replan,
+    pbest: x => { if (!net.length) { say('Die Straßen zur Route werden noch geladen …', 4000); fillPlans(); } else editPlan(x); },
     pedit: x => { const p = plans.find(p => p.id === x); if (p.legs) editPlan(x); else { draw = { id: x, name: p.name, pts: p.pts.slice() }; openPlan = null; follow = false; fit(p.pts); paintTop(); render(); } }, scalc: calc, sgo: keepSug,
     pair: () => { const c = window.Sync.newCode(); connect(c, true); }, join: () => { const c = $('code').value; if (!window.Sync.valid(c)) say('Der Code hat 16 Zeichen.', 4000); else connect(c, false); }, unpair: () => { if (arm('unpair')) { sync.stop(); sync = null; set.code = null; rem = []; save('settings', set).catch(() => {}); recount(); paint(); render(); } },
     preset: x => { plans.find(p => p.id === x).since = now(); touch('plan:' + x); keepPlans(); say('Die Route beginnt wieder bei 0 %', 3000); }, pdel: x => { if (arm('pdel' + x)) { plans = plans.filter(p => p.id !== x); touch('plan:' + x, true); keepPlans(); } }, export: exportAll
   };
-  function keepPlans() { save('plans', plans.map(clean)).catch(() => {}); recount(); paint(); render(); }
+  // Straßen unter den Routen automatisch laden
+  let filling = false;
+  async function fillPlans() {
+    if (D || filling) return; const have = new Set(cells.keys()), pts = plans.flatMap(p => planLines(p).flatMap(C.pieces).flatMap(q => [q.p, q.q])), miss = window.Tiles.along(pts).filter(t => !have.has(t.join('-'))).slice(0, 40); if (!miss.length) return;
+    filling = true;
+    try { for (const c of await window.Tiles.fetchTiles(miss)) { cells.set(c.k, c); await save('cell:' + c.k, c); touch('cell:' + c.k); } regroup(); recount(); paint(); if (!draw && !ending && !(sug && !sug.res) && document.activeElement.tagName !== 'INPUT') render(); }
+    catch (e) { say('Die Straßen zur Route kommen nach, sobald Internet da ist.', 5000); }
+    filling = false;
+  }
+  addEventListener('online', () => fillPlans());
+  function keepPlans() { save('plans', plans.map(clean)).catch(() => {}); regroup(); fillPlans(); recount(); paint(); render(); }
   $('panel').addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset.x); });
   $('panel').addEventListener('input', e => { if (e.target.id === 'pn') draw.name = e.target.value; if (e.target.id === 'kmh') $('kv').textContent = (+e.target.value).toLocaleString('de-DE'); });
   $('panel').addEventListener('change', e => {
     const i = e.target.id, v = e.target.value;
+    if (i === 's-src') { sug.src = v; sug.from = v ? 'map' : 'me'; sug.h = v ? 0 : 2; if (v) fit(plans.find(p => p.id === v).pts); render(); return; }
     if (i.startsWith('s-')) { sug[i.slice(2)] = i === 's-loop' || i === 's-skip' ? e.target.checked : i === 's-h' ? +v : v; if (sug.res) resolve(); }
     if (i === 'filter') { filter = v; render(); }
     if (i === 'since') { set.since = +v; recount(); paint(); render(); }
@@ -498,7 +513,7 @@
         navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') r.update().catch(() => {}); })).catch(() => {});
       }
     }
-    regroup(); rebuild(); if (set.code && window.SYNC_URL && !D) connect(set.code);
+    regroup(); rebuild(); fillPlans(); if (set.code && window.SYNC_URL && !D) connect(set.code);
     if (old && old.pts && old.pts.length) { // App wurde mitten in der Tour beendet
       live = old; live.nav = live.nav || { i: 0, m: 0, p: null }; C.setRef(old.pts[0][0]); if (!live.paused) { live.paused = true; live.pauseAt = old.pts[old.pts.length - 1][2]; }
       await begin(true); say('Deine letzte Tour ist noch da. Tippe auf „Weiter“ oder „Beenden“.', 9000);
